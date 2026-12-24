@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -80,18 +81,11 @@ func runReady(args []string) error {
 	if st := is.labelWith("status"); st != "backlog" && st != "blocked" {
 		return fmt.Errorf("#%d is status:%s; only Backlog or Blocked tasks become Ready", n, st)
 	}
-	var open []string
-	for _, d := range dependencies(is.Body) {
-		dep, err := viewIssue(main, d)
-		if err != nil {
-			return err
-		}
-		if !depDone(dep) {
-			open = append(open, fmt.Sprintf("#%d (%s)", d, dep.labelWith("status")))
-		}
+	if is.State != "OPEN" {
+		return fmt.Errorf("#%d is closed", n)
 	}
-	if len(open) > 0 {
-		return fmt.Errorf("#%d stays in Backlog: dependencies not merged yet: %s", n, strings.Join(open, ", "))
+	if err := checkDependencies(main, is); err != nil {
+		return err
 	}
 	if err := setStatus(main, is, "ready"); err != nil {
 		return err
@@ -100,7 +94,49 @@ func runReady(args []string) error {
 	return nil
 }
 
-// runAssign gives a Ready task to an agent on a machine. It also reassigns a
+func checkDependencies(main string, is *Issue) error {
+	var open []string
+	for _, d := range dependencies(is.Body) {
+		dep, err := viewIssue(main, d)
+		if err != nil {
+			return err
+		}
+		if !depDone(dep) {
+			open = append(open, fmt.Sprintf("#%d (%s, status:%s)", d, dep.State, dep.labelWith("status")))
+		}
+	}
+	if len(open) > 0 {
+		return fmt.Errorf("#%d: verify unfinished dependencies: %s", is.Number, strings.Join(open, ", "))
+	}
+	return nil
+}
+
+// An assignment can succeed even if posting its instructions fails. On a
+// retry, look only at the latest lifecycle entry, including a prior handoff.
+func lastAssignment(main string, n int) (string, error) {
+	comments, err := apiList[struct {
+		Body        string
+		Association string `json:"author_association"`
+	}](main, fmt.Sprintf("issues/%d/comments?per_page=100", n))
+	if err != nil {
+		return "", err
+	}
+	for _, c := range slices.Backward(comments) {
+		switch c.Association {
+		case "OWNER", "MEMBER", "COLLABORATOR":
+		default:
+			continue
+		}
+		for _, prefix := range []string{"**Assigned**", "**Started**", "**Resumed**", "**Handoff**"} {
+			if strings.HasPrefix(c.Body, prefix) {
+				return c.Body, nil
+			}
+		}
+	}
+	return "", nil
+}
+
+// runAssign gives a Backlog or Ready task to an agent on a machine. It also reassigns a
 // task that is assigned but not started; a started task moves with handoff.
 func runAssign(args []string) error {
 	fs := flag.NewFlagSet("assign", flag.ExitOnError)
@@ -125,9 +161,32 @@ func runAssign(args []string) error {
 	if err != nil {
 		return err
 	}
-	switch st := is.labelWith("status"); st {
-	case "ready", "paused":
-	case "assigned":
+	if is.State != "OPEN" {
+		return fmt.Errorf("#%d is closed", n)
+	}
+	st := is.labelWith("status")
+	switch st {
+	case "backlog", "ready", "paused", "assigned":
+	case "in-progress":
+		return fmt.Errorf("#%d is already started; the owner runs `devflow handoff %d` first", n, n)
+	default:
+		return fmt.Errorf("#%d is status:%s; resolve blockers before running `devflow ready %d`", n, st, n)
+	}
+	if err := checkDependencies(main, is); err != nil {
+		return err
+	}
+	same := st == "assigned" && is.has("agent:"+*agent) && is.has("machine:"+*machine)
+	prefix := fmt.Sprintf("**Assigned** to `%s` on `%s` ", *agent, *machine)
+	resume := st == "paused"
+	var last string
+	if same {
+		last, err = lastAssignment(main, n)
+		if err != nil {
+			return err
+		}
+		resume = strings.HasPrefix(last, "**Handoff**") || (strings.HasPrefix(last, prefix) && strings.Contains(last, fmt.Sprintf("start %d -resume", n)))
+	}
+	if !resume {
 		out, err := git(main, "ls-remote", "--heads", "origin", fmt.Sprintf("task/%03d-*", n))
 		if err != nil {
 			return err
@@ -135,40 +194,45 @@ func runAssign(args []string) error {
 		if strings.TrimSpace(out) != "" {
 			return fmt.Errorf("#%d already has a task branch on origin (started); the owner runs `devflow handoff %d` first", n, n)
 		}
-	case "in-progress":
-		return fmt.Errorf("#%d is already started; the owner runs `devflow handoff %d` first", n, n)
-	default:
-		return fmt.Errorf("#%d is status:%s; run `devflow ready %d` first (dependencies must be merged)", n, st, n)
 	}
-	busy, err := listIssues(main, "--state", "open", "--label", "machine:"+*machine)
-	if err != nil {
-		return err
+	if same && strings.HasPrefix(last, prefix) {
+		fmt.Printf("#%d already assigned to %s on %s.\n", n, *agent, *machine)
+		return nil
 	}
-	held := 0
-	for _, b := range busy {
-		if b.Number != n && (b.has("status:assigned") || b.has("status:in-progress")) {
-			held++
+	if !same {
+		// REST can create unknown labels. Reject typos before changing ownership.
+		labels, err := apiList[struct{ Name string }](main, "labels?per_page=100")
+		if err != nil {
+			return err
 		}
-	}
-	if held >= *limit {
-		return fmt.Errorf("machine %s already holds %d tasks (limit %d); finish one or pass -max", *machine, held, *limit)
-	}
-	var drop []string
-	for _, l := range is.labelNames() {
-		if (strings.HasPrefix(l, "agent:") && l != "agent:"+*agent) || (strings.HasPrefix(l, "machine:") && l != "machine:"+*machine) {
-			drop = append(drop, l)
+		for _, want := range []string{"agent:" + *agent, "machine:" + *machine} {
+			if !slices.ContainsFunc(labels, func(l struct{ Name string }) bool { return l.Name == want }) {
+				return fmt.Errorf("unknown assignment label %q", want)
+			}
 		}
-	}
-	if len(drop) > 0 {
-		if _, err := gh(main, "issue", "edit", strconv.Itoa(n), "--remove-label", strings.Join(drop, ",")); err != nil {
+		busy, err := listIssues(main, "--state", "open", "--label", "machine:"+*machine)
+		if err != nil {
+			return err
+		}
+		held := 0
+		for _, b := range busy {
+			if b.Number != n && (b.has("status:assigned") || b.has("status:in-progress")) {
+				held++
+			}
+		}
+		if held >= *limit {
+			return fmt.Errorf("machine %s already holds %d tasks (limit %d); finish one or pass -max", *machine, held, *limit)
+		}
+		if err := setStatus(main, is, "assigned", "agent:"+*agent, "machine:"+*machine); err != nil {
 			return err
 		}
 	}
-	if err := setStatus(main, is, "assigned", "agent:"+*agent, "machine:"+*machine); err != nil {
-		return err
+	command := fmt.Sprintf("go run ./tools/devflow start %d", n)
+	if resume {
+		command += " -resume"
 	}
-	if err := comment(main, n, fmt.Sprintf("**Assigned** to `%s` on `%s` (%s). Start with:\n\n```\ngo run ./tools/devflow start %d -slug <slug> -agent %s\n```", *agent, *machine, now(), n, *agent)); err != nil {
-		return err
+	if err := comment(main, n, fmt.Sprintf("%s(%s). Start with:\n\n```\n%s\n```", prefix, now(), command)); err != nil {
+		return fmt.Errorf("%w; rerun assign to retry the comment", err)
 	}
 	fmt.Printf("#%d assigned to %s on %s.\n", n, *agent, *machine)
 	return nil
@@ -177,7 +241,7 @@ func runAssign(args []string) error {
 // runStart creates or adopts the task's branch and worktree and claims it.
 func runStart(args []string) error {
 	fs := flag.NewFlagSet("start", flag.ExitOnError)
-	slug := fs.String("slug", "", "short name: lower-case words joined by '-', e.g. download-engine")
+	slug := fs.String("slug", "work", "short name: lower-case words joined by '-', e.g. download-engine")
 	agent := fs.String("agent", env("MINEGO_AGENT", ""), "agent ID (default $MINEGO_AGENT)")
 	machine := fs.String("machine", "", "machine ID (default $MINEGO_MACHINE or .devflow/machine)")
 	adopt := fs.String("adopt", "", "register this existing worktree (made by an agent tool) instead of creating one")
@@ -242,7 +306,7 @@ func runStart(args []string) error {
 		}
 	}
 	var remote string
-	rbs, err := remoteBranches(main, fmt.Sprintf("task/%03d-", n))
+	rbs, err := remoteBranches(main, fmt.Sprintf("task/%03d-*", n))
 	if err != nil {
 		return err
 	}
@@ -267,7 +331,7 @@ func runStart(args []string) error {
 		}
 		branch = taskBranch(n, *slug)
 	}
-	lbs, err := localBranches(main, fmt.Sprintf("task/%03d-", n))
+	lbs, err := localBranches(main, fmt.Sprintf("task/%03d-*", n))
 	if err != nil {
 		return err
 	}
@@ -296,6 +360,15 @@ func runStart(args []string) error {
 		}
 		if samePath(w.Path, main) {
 			return errors.New("the main clone stays on main; adopt a linked worktree")
+		}
+		slugSet := false
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "slug" {
+				slugSet = true
+			}
+		})
+		if id, _, ok := parseTaskBranch(w.Branch); !slugSet && ok && id == n {
+			branch = w.Branch
 		}
 		switch {
 		case w.Detached:
@@ -372,7 +445,7 @@ func taskWorktree(main string, n int) (*Worktree, string, error) {
 			return &wts[i], wts[i].Branch, nil
 		}
 	}
-	lbs, err := localBranches(main, fmt.Sprintf("task/%03d-", n))
+	lbs, err := localBranches(main, fmt.Sprintf("task/%03d-*", n))
 	if err != nil {
 		return nil, "", err
 	}
@@ -446,6 +519,13 @@ func runHandoff(args []string) error {
 		steps = append(steps, []string{"worktree", "remove", w.Path})
 	}
 	steps = append(steps, []string{"branch", "-d", branch})
+	// Keep the locked worktree available for retry if the issue changed or
+	// GitHub rejected the write.
+	if !*dry {
+		if err := setStatus(main, is, "paused"); err != nil {
+			return err
+		}
+	}
 	for _, s := range steps {
 		fmt.Println("git", strings.Join(s, " "))
 		if *dry {
@@ -458,9 +538,6 @@ func runHandoff(args []string) error {
 	if *dry {
 		fmt.Println("(dry run: nothing changed)")
 		return nil
-	}
-	if err := setStatus(main, is, "paused"); err != nil {
-		return err
 	}
 	body := fmt.Sprintf("**Handoff** (%s) from `%s` on `%s`\n\nBranch `%s` is pushed at `%.10s`; the worktree on `%s` was removed. The next owner continues with `go run ./tools/devflow start %d -resume` after the coordinator assigns it.\n\n%s",
 		now(), is.labelWith("agent"), machineID(main), branch, local, machineID(main), n, *note)

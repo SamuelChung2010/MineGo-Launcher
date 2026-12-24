@@ -34,6 +34,7 @@ func buildFakeGH(t *testing.T, dir string) string {
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"slices"
 	"strconv"
@@ -143,21 +144,82 @@ func main() {
 	if args[0] == "api" {
 		endpoint := ""
 		paginate := slices.Contains(args, "--paginate")
+		slurp := slices.Contains(args, "--slurp")
+		var fields []string
 		for i := 1; i < len(args); i++ {
-			if args[i] == "--jq" || args[i] == "-q" {
+			switch args[i] {
+			case "--jq", "-q", "--method", "-X":
+				i++
+				continue
+			case "-f", "-F":
+				if i+1 < len(args) {
+					fields = append(fields, args[i+1])
+				}
 				i++
 				continue
 			}
 			if strings.HasPrefix(args[i], "-") {
 				continue
 			}
-			endpoint = args[i]
-			break
+			if endpoint == "" {
+				endpoint = args[i]
+			}
 		}
 		if strings.Contains(endpoint, "/pulls?") {
 			if s.FailPRList {
 				fmt.Fprintln(os.Stderr, "simulated pulls list failure")
 				os.Exit(1)
+			}
+			if slurp {
+				_, rawQ, _ := strings.Cut(endpoint, "?")
+				q, _ := url.ParseQuery(rawQ)
+				stateFilter := strings.ToLower(q.Get("state"))
+				headFilter := q.Get("head")
+				if _, branch, ok := strings.Cut(headFilter, ":"); ok {
+					headFilter = branch
+				}
+				type restHead struct {
+					Ref string ` + "`json:\"ref\"`" + `
+					SHA string ` + "`json:\"sha\"`" + `
+				}
+				type restPR struct {
+					Number    int      ` + "`json:\"number\"`" + `
+					State     string   ` + "`json:\"state\"`" + `
+					Draft     bool     ` + "`json:\"draft\"`" + `
+					MergedAt  string   ` + "`json:\"merged_at\"`" + `
+					Head      restHead ` + "`json:\"head\"`" + `
+					HTMLURL   string   ` + "`json:\"html_url\"`" + `
+					UpdatedAt string   ` + "`json:\"updated_at\"`" + `
+				}
+				rows := []restPR{}
+				for _, p := range s.PRs {
+					st := strings.ToLower(p.State)
+					merged := p.Merged || st == "merged" || p.MergedAt != ""
+					restState := st
+					if merged {
+						restState = "closed"
+					}
+					if stateFilter != "" && stateFilter != "all" && restState != stateFilter {
+						continue
+					}
+					if headFilter != "" && p.HeadRefName != headFilter {
+						continue
+					}
+					mergedAt := p.MergedAt
+					if merged && mergedAt == "" {
+						mergedAt = "2026-12-24T04:00:00Z"
+					}
+					rows = append(rows, restPR{
+						Number:   p.Number,
+						State:    restState,
+						Draft:    p.Draft,
+						MergedAt: mergedAt,
+						Head:     restHead{Ref: p.HeadRefName, SHA: p.HeadRefOid},
+					})
+				}
+				b, _ := json.Marshal([][]restPR{rows})
+				fmt.Println(string(b))
+				return
 			}
 			limit := len(s.PRs)
 			if !paginate && limit > 100 {
@@ -208,6 +270,64 @@ func main() {
 			fmt.Println(p.MergedAt)
 			fmt.Println("---BODY---")
 			fmt.Print(p.Body)
+			return
+		}
+		if idx := strings.LastIndex(endpoint, "/issues/"); idx >= 0 {
+			rest := endpoint[idx+len("/issues/"):]
+			if num, ok := strings.CutSuffix(rest, "/comments"); ok {
+				if _, ok := s.Issues[num]; !ok {
+					fmt.Fprintln(os.Stderr, "fakegh: issue not found:", num)
+					os.Exit(1)
+				}
+				if s.FailComment {
+					fmt.Fprintln(os.Stderr, "simulated comment failure")
+					os.Exit(1)
+				}
+				body := ""
+				for _, f := range fields {
+					if v, ok := strings.CutPrefix(f, "body="); ok {
+						body = v
+					}
+				}
+				s.Comments = append(s.Comments, body)
+				save(statePath, s)
+				fmt.Println("{}")
+				return
+			}
+			if num, ok := strings.CutSuffix(rest, "/labels"); ok {
+				is, ok := s.Issues[num]
+				if !ok {
+					fmt.Fprintln(os.Stderr, "fakegh: issue not found:", num)
+					os.Exit(1)
+				}
+				var labels []string
+				for _, f := range fields {
+					if v, ok := strings.CutPrefix(f, "labels[]="); ok {
+						labels = append(labels, v)
+					}
+				}
+				is.Labels = labels
+				save(statePath, s)
+				fmt.Println("[]")
+				return
+			}
+			is, ok := s.Issues[rest]
+			if !ok {
+				fmt.Fprintln(os.Stderr, "fakegh: issue not found:", rest)
+				os.Exit(1)
+			}
+			type lbl struct{ Name string ` + "`json:\"name\"`" + ` }
+			out := struct {
+				Number int    ` + "`json:\"number\"`" + `
+				Title  string ` + "`json:\"title\"`" + `
+				State  string ` + "`json:\"state\"`" + `
+				Labels []lbl  ` + "`json:\"labels\"`" + `
+			}{Number: is.Number, Title: is.Title, State: strings.ToLower(is.State)}
+			for _, l := range is.Labels {
+				out.Labels = append(out.Labels, lbl{Name: l})
+			}
+			b, _ := json.Marshal(out)
+			fmt.Println(string(b))
 			return
 		}
 		fmt.Fprintln(os.Stderr, "fakegh: unsupported api endpoint:", endpoint)
@@ -435,6 +555,40 @@ func readFakeGHLog(t *testing.T, path string) [][]string {
 func hasGHCall(calls [][]string, verb, sub string) bool {
 	for _, c := range calls {
 		if len(c) >= 2 && c[0] == verb && c[1] == sub {
+			return true
+		}
+	}
+	return false
+}
+
+// hasIssueMutationCall reports whether calls contain any issue edit/close
+// command, either via gh CLI subcommands or REST API (/labels, PUT/PATCH on /issues/).
+func hasIssueMutationCall(calls [][]string) bool {
+	if hasGHCall(calls, "issue", "edit") || hasGHCall(calls, "issue", "close") {
+		return true
+	}
+	for _, c := range calls {
+		if len(c) < 2 || c[0] != "api" {
+			continue
+		}
+		hasLabels := false
+		hasIssues := false
+		isWrite := false
+		for i := 1; i < len(c); i++ {
+			if strings.Contains(c[i], "/labels") {
+				hasLabels = true
+			}
+			if strings.Contains(c[i], "/issues/") {
+				hasIssues = true
+			}
+			if (c[i] == "--method" || c[i] == "-X") && i+1 < len(c) {
+				m := strings.ToUpper(c[i+1])
+				if m == "PUT" || m == "PATCH" {
+					isWrite = true
+				}
+			}
+		}
+		if hasLabels || (hasIssues && isWrite) {
 			return true
 		}
 	}
@@ -1401,7 +1555,7 @@ func TestCleanupDecoupledFromIssue(t *testing.T) {
 		}
 		st := readFakeGHState(t, stateFile)
 		calls := readFakeGHLog(t, logFile)
-		if hasGHCall(calls, "issue", "edit") || hasGHCall(calls, "issue", "close") {
+		if hasIssueMutationCall(calls) {
 			t.Fatalf("cleanup must not edit or close issue, calls=%v", calls)
 		}
 		if st.Issues["124"].State != "CLOSED" || !slices.Equal(st.Issues["124"].Labels, []string{"status:done"}) {
@@ -1439,7 +1593,7 @@ func TestCleanupDecoupledFromIssue(t *testing.T) {
 			t.Fatal("local branch still exists")
 		}
 		calls := readFakeGHLog(t, logFile)
-		if hasGHCall(calls, "issue", "edit") || hasGHCall(calls, "issue", "close") {
+		if hasIssueMutationCall(calls) {
 			t.Fatalf("cleanup must not edit or close issue, calls=%v", calls)
 		}
 	})
@@ -1468,7 +1622,7 @@ func TestCleanupDecoupledFromIssue(t *testing.T) {
 		}
 		st := readFakeGHState(t, stateFile)
 		calls := readFakeGHLog(t, logFile)
-		if hasGHCall(calls, "issue", "edit") || hasGHCall(calls, "issue", "close") {
+		if hasIssueMutationCall(calls) {
 			t.Fatalf("cleanup must not edit or close cancelled issue, calls=%v", calls)
 		}
 		if st.Issues["126"].State != "OPEN" || !slices.Equal(st.Issues["126"].Labels, []string{"status:cancelled"}) {

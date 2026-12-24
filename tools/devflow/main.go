@@ -31,11 +31,11 @@ Environment and inventory (read-only):
 
 Task lifecycle (coordinator):
   ready <issue>               move Backlog -> Ready when every dependency is done
-  assign <issue> -agent A -machine M   move Ready -> Assigned, or reassign
+  assign <issue> -agent A -machine M   move Backlog/Ready -> Assigned, or reassign
                               an Assigned task that has not started
 
 Task lifecycle (task owner):
-  start <issue> -slug S [-agent A] [-machine M] [-adopt PATH] [-resume]
+  start <issue> [-slug S] [-agent A] [-machine M] [-adopt PATH] [-resume]
                               create (or adopt) the task branch and worktree, claim it
   handoff <issue> [-note TEXT]  stop writing: checks clean+pushed, removes the worktree
   cleanup [<issue>...] [-apply] after merge: remove worktree and branches safely
