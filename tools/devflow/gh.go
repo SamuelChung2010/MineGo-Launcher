@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -150,6 +151,7 @@ func listIssues(dir string, args ...string) ([]Issue, error) {
 
 // PR is the part of a pull request devflow reads.
 type PR struct {
+	Body        string `json:"body"`
 	Number      int    `json:"number"`
 	Title       string `json:"title"`
 	State       string `json:"state"` // OPEN, CLOSED, MERGED
@@ -276,4 +278,38 @@ func dependencies(body string) []int {
 // main (merged, cleanup pending, or done).
 func depDone(i *Issue) bool {
 	return !i.has("status:cancelled") && (i.has("status:merged") || i.has("status:cleanup") || i.has("status:done"))
+}
+
+// writePR sends Markdown via stdin so it stays out of argv and error logs.
+func writePR(dir string, number int, fields map[string]any) (int, error) {
+	path, method := "pulls", "POST"
+	if number != 0 {
+		path += "/" + strconv.Itoa(number)
+		method = "PATCH"
+	}
+	p, err := ghPath()
+	if err != nil {
+		return 0, err
+	}
+	data, err := json.Marshal(fields)
+	if err != nil {
+		return 0, err
+	}
+	cmd := exec.Command(p, "api", repoAPI+path, "-X", method, "--input", "-")
+	cmd.Dir = dir
+	cmd.Stdin = bytes.NewReader(data)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return 0, fmt.Errorf("%s %s: %w: %s", method, path, err, stderr.String())
+	}
+	var pr PR
+	if err := json.Unmarshal(out, &pr); err != nil {
+		return 0, fmt.Errorf("read PR response: %w", err)
+	}
+	if pr.Number <= 0 || (number != 0 && number != pr.Number) {
+		return 0, errors.New("unexpected PR number in response")
+	}
+	return pr.Number, nil
 }

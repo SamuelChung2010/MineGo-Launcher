@@ -37,6 +37,9 @@ Task lifecycle (coordinator):
 Task lifecycle (task owner):
   start <issue> [-slug S] [-agent A] [-machine M] [-adopt PATH] [-resume]
                               create (or adopt) the task branch and worktree, claim it
+  submit <issue> [-title RESULT] [-draft] [-dry-run]
+                              push commits and create/update a PR (new PRs require
+                              -changes TEXT and -verification TEXT or their -file forms)
   handoff <issue> [-note TEXT]  stop writing: checks clean+pushed, removes the worktree
   cleanup [<issue>...] [-apply] after merge: remove worktree and branches safely
 
@@ -60,6 +63,7 @@ var commands = map[string]command{
 	"ready":      {runReady},
 	"assign":     {runAssign},
 	"start":      {runStart},
+	"submit":     {runSubmit},
 	"handoff":    {runHandoff},
 	"cleanup":    {runCleanup},
 	"check-repo": {runCheckRepo},
