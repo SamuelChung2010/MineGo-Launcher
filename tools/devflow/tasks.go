@@ -298,7 +298,7 @@ func runStart(args []string) error {
 		}
 	}
 	var remote string
-	rbs, err := remoteBranches(main, fmt.Sprintf("task/%03d-", n))
+	rbs, err := remoteBranches(main, fmt.Sprintf("task/%03d-*", n))
 	if err != nil {
 		return err
 	}
@@ -323,7 +323,7 @@ func runStart(args []string) error {
 		}
 		branch = taskBranch(n, *slug)
 	}
-	lbs, err := localBranches(main, fmt.Sprintf("task/%03d-", n))
+	lbs, err := localBranches(main, fmt.Sprintf("task/%03d-*", n))
 	if err != nil {
 		return err
 	}
@@ -428,7 +428,7 @@ func taskWorktree(main string, n int) (*Worktree, string, error) {
 			return &wts[i], wts[i].Branch, nil
 		}
 	}
-	lbs, err := localBranches(main, fmt.Sprintf("task/%03d-", n))
+	lbs, err := localBranches(main, fmt.Sprintf("task/%03d-*", n))
 	if err != nil {
 		return nil, "", err
 	}
