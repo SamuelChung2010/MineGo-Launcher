@@ -1,6 +1,6 @@
 ## 任务
 
-Refs #<!-- 任务编号；用 Refs，不要用 Closes/Fixes：任务在 cleanup 后才关闭 -->
+Refs #<!-- 任务编号；用 Refs，不要用 Closes/Fixes：最终 PR 合并后由 Task status 工作流自动关闭（还有后续步骤的任务打 keep-open） -->
 
 - **Agent**: <!-- claude | codex | antigravity | minimax | human -->
 - **Machine**: <!-- m1 | m2 -->
