@@ -6,7 +6,7 @@
 轻量、跨平台、开源的 Minecraft Java 版启动器，体验向 PCL 看齐。Go + [MyGo](https://github.com/egoist/mygo)
 v1.0.0-beta.15 原生 UI，Core（`core/...`）独立于界面框架。
 
-**当前源码版本：v0.3.0**（说明见 [docs/releases/v0.3.0.md](docs/releases/v0.3.0.md)）。可下载的安装包（Windows x64、macOS Apple Silicon）以 [GitHub Releases](https://github.com/SamuelChung2010/MineGo-Launcher/releases) 上标为 Latest 的版本为准。早先的 v0.1.0-alpha.1 因离线账户无需验证正版，安装包已于 2026-12-16 撤下（见 [#91](https://github.com/SamuelChung2010/MineGo-Launcher/issues/91)）。
+**当前源码版本：v0.4.0**（说明见 [docs/releases/v0.4.0.md](docs/releases/v0.4.0.md)）。可下载的安装包（Windows x64、macOS Apple Silicon）以 [GitHub Releases](https://github.com/SamuelChung2010/MineGo-Launcher/releases) 上标为 Latest 的版本为准。早先的 v0.1.0-alpha.1 因离线账户无需验证正版，安装包已于 2026-12-16 撤下（见 [#91](https://github.com/SamuelChung2010/MineGo-Launcher/issues/91)）。
 
 An independent, free and open-source launcher for Minecraft: Java Edition. English description of the Microsoft sign-in and ownership verification: [see below](#microsoft-sign-in-and-ownership-verification-english).
 
@@ -30,7 +30,7 @@ MineGo 不支持 authlib-injector 或其他第三方认证服务，不提供或�
 
 MineGo Launcher is an independent, free and open-source (MIT) launcher for Minecraft: Java Edition. It is not an official Minecraft product and is not approved by or associated with Mojang or Microsoft. This section describes how the launcher authenticates players, for reviewers and users who do not read Chinese. The implementation is in [`core/account/microsoft.go`](core/account/microsoft.go), [`core/account/manager.go`](core/account/manager.go) and [`core/account/offline.go`](core/account/offline.go).
 
-**Status:** MineGo's application ID is approved for the Minecraft Services API. The flow below has shipped since v0.2.0-beta.1. The source tree is at v0.3.0 ([release notes](docs/releases/v0.3.0.md)); downloadable installers are the Latest release on [GitHub Releases](https://github.com/SamuelChung2010/MineGo-Launcher/releases).
+**Status:** MineGo's application ID is approved for the Minecraft Services API. The flow below has shipped since v0.2.0-beta.1. The source tree is at v0.4.0 ([release notes](docs/releases/v0.4.0.md)); downloadable installers are the Latest release on [GitHub Releases](https://github.com/SamuelChung2010/MineGo-Launcher/releases).
 
 **Application identity.** MineGo uses its own Azure application (public client ID `92b5e2aa-887e-480f-9f4c-d519d1f518ae`, defined in [`internal/version/version.go`](internal/version/version.go)). It does not use borrowed application IDs, authlib-injector, or any third-party authentication service.
 
@@ -59,7 +59,7 @@ MineGo Launcher is an independent, free and open-source (MIT) launcher for Minec
 - **下载**：按元数据提供的大小与哈希校验后才落盘，支持断点续传、游戏版本安装取消后续装、源卡住时换源或报错，走系统代理或手动设置的代理。
   游戏本体、依赖库、资源文件与 Mojang Java 运行时默认优先通过 [BMCLAPI](https://bmclapidoc.bangbang93.com)（bangbang93）下载，失败时自动回退至 Mojang 官方服务器。
 - **界面**：自绘标题栏与像素字标题、页面切换动效；启动、版本、下载、任务、设置页；任务页显示总进度、速度、剩余文件与分步骤清单，下载结束弹出提示；外观可选跟随系统、浅色、深色。
-- **自动更新**（v0.3.0 之后的版本）：启动时自动检查 GitHub 上的最新正式版，在“更多”页安装；更新包通过签名校验才会安装，新版本在打开窗口前就崩溃时，下次打开会自动换回旧版。
+- **自动更新**（v0.4.0 起）：启动时自动检查 GitHub 上的最新正式版，在“更多”页安装；更新包通过签名校验才会安装，新版本在打开窗口前就崩溃时，下次打开会自动换回旧版。
 - **命令行**：`minego-cli` 可列出版本与 Java、安装原版、启动实例，用于测试与排错。
 
 **尚未提供**：代码签名与 Apple 公证、Linux 与 Intel Mac 的安装包。
@@ -73,7 +73,7 @@ MineGo Launcher is an independent, free and open-source (MIT) launcher for Minec
 
 v0.3.0 及更早的版本没有自动更新，需要手动安装一次新版本；账户与设置会保留，之后就能自动更新。
 
-详细的校验、放行与卸载步骤见 [docs/releases/v0.3.0.md](docs/releases/v0.3.0.md)。
+详细的校验、放行与卸载步骤见 [docs/releases/v0.4.0.md](docs/releases/v0.4.0.md)。
 
 ## 打包
 
