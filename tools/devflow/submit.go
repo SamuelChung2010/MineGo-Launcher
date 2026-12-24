@@ -12,6 +12,7 @@ import (
 )
 
 type submission struct {
+	inReview                                bool
 	n                                       int
 	root, branch, sha, agent, machine, tree string
 }
@@ -73,8 +74,9 @@ func checkSubmission(n int) (submission, error) {
 			return s, fmt.Errorf("#%d needs exactly one %s label", n, family)
 		}
 	}
-	if is.State != "OPEN" || !is.has("status:in-progress") || !is.has("agent:"+s.agent) || !is.has("machine:"+s.machine) {
-		return s, fmt.Errorf("#%d is not in progress for %s on %s", n, s.agent, s.machine)
+	s.inReview = is.has("status:review")
+	if is.State != "OPEN" || (!is.has("status:in-progress") && !s.inReview) || !is.has("agent:"+s.agent) || !is.has("machine:"+s.machine) {
+		return s, fmt.Errorf("#%d is not active for %s on %s", n, s.agent, s.machine)
 	}
 	return s, nil
 }
@@ -179,6 +181,9 @@ func runSubmit(args []string) error {
 	var body string
 	switch len(prs) {
 	case 0:
+		if s.inReview {
+			return fmt.Errorf("#%d is in review but has no matching PR", n)
+		}
 		summary, err := authorText("changes", *changes, *changesFile)
 		if err != nil {
 			return err

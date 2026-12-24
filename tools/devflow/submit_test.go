@@ -153,10 +153,20 @@ func TestSubmitRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("TEST_FAIL_CREATE", "")
-	for range 2 {
-		if err := runSubmit(args); err != nil {
-			t.Fatal(err)
-		}
+	if err := runSubmit(args); err != nil {
+		t.Fatal(err)
+	}
+	// task-status.yml moves an open, non-draft PR to review.
+	issue := filepath.Join(filepath.Dir(path), "issue")
+	raw, err := os.ReadFile(issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(issue, []byte(strings.Replace(string(raw), "status:in-progress", "status:review", 1)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := runSubmit(args); err != nil {
+		t.Fatal(err)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
