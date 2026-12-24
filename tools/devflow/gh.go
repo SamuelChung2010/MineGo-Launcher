@@ -295,7 +295,12 @@ func writePR(dir string, number int, fields map[string]any) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	cmd := exec.Command(p, "api", repoAPI+path, "-X", method, "--input", "-")
+	// A renamed origin redirects GETs, but gh cannot replay stdin on a 307.
+	repo, err := gh(dir, "api", strings.TrimSuffix(repoAPI, "/"), "--jq", ".full_name")
+	if err != nil {
+		return 0, fmt.Errorf("resolve repository: %w", err)
+	}
+	cmd := exec.Command(p, "api", "repos/"+repo+"/"+path, "-X", method, "--input", "-")
 	cmd.Dir = dir
 	cmd.Stdin = bytes.NewReader(data)
 	var stderr bytes.Buffer
