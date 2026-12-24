@@ -59,7 +59,7 @@ MineGo Launcher is an independent, free and open-source (MIT) launcher for Minec
 - **下载**：按元数据提供的大小与哈希校验后才落盘，支持断点续传、游戏版本安装取消后续装、源卡住时换源或报错，走系统代理或手动设置的代理。
   游戏本体、依赖库、资源文件与 Mojang Java 运行时默认优先通过 [BMCLAPI](https://bmclapidoc.bangbang93.com)（bangbang93）下载，失败时自动回退至 Mojang 官方服务器。
 - **界面**：自绘标题栏与像素字标题、页面切换动效；启动、版本、下载、任务、设置页；任务页显示总进度、速度、剩余文件与分步骤清单，下载结束弹出提示；外观可选跟随系统、浅色、深色。
-- **自动更新**（v0.3.0 之后的版本）：启动后自动检查 GitHub 上的最新正式版，也可在“更多”页手动检查；更新包通过签名校验才会安装，新版本起不来时自动换回旧版。
+- **自动更新**（v0.3.0 之后的版本）：启动后自动检查 GitHub 上的最新正式版，也可在“更多”页手动检查；更新包通过签名校验才会安装，新版本在打开窗口前就崩溃时，下次打开会自动换回旧版。
 - **命令行**：`minego-cli` 可列出版本与 Java、安装原版、启动实例，用于测试与排错。
 
 **尚未提供**：代码签名与 Apple 公证、Linux 与 Intel Mac 的安装包。
@@ -77,9 +77,8 @@ v0.3.0 及更早的版本没有自动更新，需要手动安装一次新版本�
 
 ## 打包
 
-- Windows x64：在 GitHub Actions 手动运行 `Release (Alpha Packaging)` 工作流（`.github/workflows/release.yml`），产物与 SHA256 在工作流的 artifact 中。
-- macOS Apple Silicon：在 Mac 上于仓库根目录运行 `bash release/build-macos.sh`，产物在 `dist/macos-arm64/`。
-- 两边都需要更新签名私钥，并会多出 `*.tar.gz`、`update-*.json` 和可能的 `*.delta`。这些文件要和安装包一起上传到同一个 Release，否则已安装的版本检查不到更新（见 [ADR 0013](docs/decisions/0013-auto-update-mygo-updater.md)）。
+- 在 GitHub Actions 的 `main` 分支上手动运行 `Release (Alpha Packaging)` 工作流（`.github/workflows/release.yml`），会同时打包 Windows x64 和 macOS Apple Silicon，产物与 SHA256 在工作流的 artifact 中。更新签名私钥只在工作流的 `release` 环境里。
+- 除安装包外，两边都会多出 `*.tar.gz`、`update-*.json` 和可能的 `*.delta`。这些文件要和安装包一起上传到同一个 Release，否则已安装的版本检查不到更新（见 [ADR 0013](docs/decisions/0013-auto-update-mygo-updater.md)）。
 
 ## 构建与运行
 

@@ -12,6 +12,10 @@
     "LICENSE",
     "THIRD_PARTY_NOTICES.md"
   ],
+  "updates": {
+    "publicKey": "iE898o7zZROceyHqSo5cMKfBm5Z7Ons5uS2SHldiTGg=",
+    "github": "SamuelChung2010/MineGo-Launcher"
+  },
   "linux": { "webview": false },
   "macos": { "minimumSystemVersion": "13.0" }
 }

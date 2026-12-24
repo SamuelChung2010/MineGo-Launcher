@@ -1,7 +1,8 @@
 #!/bin/bash
 # MineGo macOS (Apple Silicon) packaging (Issue #86).
 #
-# Run on a Mac from the repository root, on the commit being released:
+# release.yml runs it on a GitHub-hosted Mac. By hand, run it on a Mac from the
+# repository root, on the commit being released:
 #   bash release/build-macos.sh
 #
 # Mirrors .github/workflows/release.yml: collects the licence texts of the
@@ -12,7 +13,9 @@
 # not notarized. It creates no GitHub Release and pushes no tag.
 #
 # It also signs the auto-update files (ADR 0013) with the key in
-# MYGO_UPDATER_PRIVATE_KEY, or else in the file `go tool mygo keygen` writes.
+# MYGO_UPDATER_PRIVATE_KEY. It never looks for the key on the machine: the
+# release key is only in the project lead's password manager and in the
+# "release" environment of GitHub Actions.
 set -euo pipefail
 
 if [ "$(uname -s)" != "Darwin" ]; then
@@ -22,15 +25,10 @@ fi
 cd "$(git rev-parse --show-toplevel)"
 echo "Building $(git rev-parse --short HEAD)"
 
-key_file="$HOME/Library/Application Support/mygo/update-keys/mygo-update.key"
 if [ -z "${MYGO_UPDATER_PRIVATE_KEY:-}" ]; then
-  if [ ! -f "$key_file" ]; then
-    echo "build-macos.sh: no update signing key: set MYGO_UPDATER_PRIVATE_KEY or put it in $key_file (ADR 0013)" >&2
-    exit 1
-  fi
-  MYGO_UPDATER_PRIVATE_KEY=$(cat "$key_file")
+  echo "build-macos.sh: MYGO_UPDATER_PRIVATE_KEY, the update signing key, is not set (ADR 0013)" >&2
+  exit 1
 fi
-export MYGO_UPDATER_PRIVATE_KEY
 
 licenses=resources/third-party-licenses
 rm -rf "$licenses" build/darwin-arm64 dist/macos-arm64

@@ -147,7 +147,7 @@ GUI 与 CLI 只用 `core.API`：订阅事件、查询任务、取消、列版本
 | `transfer` | 剪贴板与拖放的数据模型（`transfer/data.go:1-3`、`docs/data-transfer.md`），**不是下载引擎** | 不用于下载；下载引擎在 `core/download` 自研（审计 C1 的结构性问题本来也要求重写） |
 | `netproxy` | 按系统设置解析代理：先环境变量，再 WinHTTP/CFNetwork/GIO（含 PAC、WPAD），结果缓存 5 秒（`netproxy/netproxy.go:1-35`）；只依赖标准库与 purego | **采用**：通过 `internal/mygoadapter.SystemProxy` 注入 `core.Deps.Proxy`，Core 不导入 MyGo；直接修复 T09“不走代理” |
 | `mygo.Secrets` | 系统凭据库读写（`secrets.go`） | 已接入 `account.SecretStore`，GUI 和 CLI 共用同一服务名 |
-| 自动更新 | `updater.go`、`plugins/updater`：检查 GitHub 最新 Release，验证签名后替换应用，新版本起不来时退回 | **采用**（ADR 0013）：在 `cmd/minego/updater.go` 接入，Core 不参与 |
+| 自动更新 | `updater.go`、`plugins/updater`：检查 GitHub 最新 Release，验证签名后替换应用，新版本在打开窗口前崩溃时退回 | **采用**（ADR 0013）：在 `cmd/minego/updater.go` 接入，Core 不参与 |
 | 单实例、托盘、安装包 | `single_instance.go`、`mygo build` | 用 `mygo build` 出安装包；其余按需接入 |
 
 ## 8. 平台抽象

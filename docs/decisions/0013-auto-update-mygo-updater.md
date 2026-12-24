@@ -1,6 +1,6 @@
 # 0013 自动更新用 MyGo 自带的更新器，更新包签名，从 GitHub 最新 Release 获取
 
-- 状态：提议（合并前需要项目负责人创建签名密钥，见“需要项目负责人做的事”）
+- 状态：提议（随任务 #120 的 PR 合并生效）
 - 日期：2026-12-24
 - 决定者：项目负责人批准做自动更新（任务 #120）；方案细节待审查
 - 依赖：[0012](0012-upgrade-mygo-beta15.md)（MyGo beta.15）
@@ -19,14 +19,20 @@ v0.3.0 及更早的版本只能到 GitHub 发布页手动下载。MyGo 已经带
   所以被篡改的包，或者拿旧版本、别的平台的包来冒充，都会被拒绝。下载只走 HTTPS。
 - **网络**：和下载一样使用设置中的代理，默认跟随系统。改动后重启 MineGo 生效。
 - **失败**：后台检查失败时不打扰用户，过后再试；手动检查或安装失败时显示中文说明，当前版本不变。
-  新版本第一次启动时还没显示窗口就退出，下一次启动会自动换回旧版本并说明情况，之后不再提示那个版本。
+  新版本第一次启动时，在显示任何窗口之前就异常退出，下一次启动会自动换回旧版本并说明情况，之后不再提示那个版本。
+  只要显示过窗口就算启动成功，包括“MineGo 无法启动”的错误窗口：那种情况不会自动换回，需要手动安装旧版。
+- **安装途中退出**：新文件正在替换时关闭 MineGo，进程会等替换完成再结束（最多 30 秒）；还在下载时直接取消。
+  强制结束进程或断电仍可能留下不完整的安装，需要重新运行安装包。macOS 由 MyGo 的辅助进程在 MineGo 退出后整体替换，不受影响。
+- **同时打开多个 MineGo**：只有持有数据目录中 `updater.lock` 的那个进程负责更新，其他进程不检查也不安装，避免重复安装时覆盖用于回退的旧版本。
+  Windows 和 Linux 上，窗口关闭后就让出；macOS 上要等进程结束，因为替换发生在那之后。
 - **游戏或下载正在进行时**：安装更新不影响正在运行的 MineGo 和游戏，新版本下次打开时生效。选择“立即重新启动”等同于关闭窗口再打开：
   下载会取消（可以续装），游戏继续运行。Windows 上新版本马上打开；macOS 要等游戏退出、旧进程结束后才替换并打开。
 - **更新说明**：更新窗口显示 `CHANGELOG.md` 中对应版本的一节，每次发版都要写。
 
 ## 发布流程的变化
 
-1. `release.yml`（Windows）和 `release/build-macos.sh`（macOS）都需要签名私钥，缺少私钥或 `mygo.json` 中没有 `updates` 时直接失败。
+1. `release.yml` 同时打包 Windows 和 macOS，并在 `release` 环境里签名。macOS 安装包不再在 Mac mini 上打，这样私钥不用放到开发机。
+   只能在 `main` 上运行；缺少私钥或 `mygo.json` 中没有 `updates` 时直接失败。
 2. 除安装包和校验文件外，还要把两边的 `minego-launcher-<版本>-<平台>.tar.gz`、`update-<平台>.json` 和 `*.delta`（有的话）
    上传到同一个草稿 Release，标签为 `v<版本>`。文件齐了再发布，并标为 Latest。
 3. 缺少某个平台的 `update-<平台>.json` 时，那个平台的用户检查不到更新，直到下一个完整的 Release。
@@ -36,22 +42,17 @@ v0.3.0 及更早的版本只能到 GitHub 发布页手动下载。MyGo 已经带
 v0.3.0 没有更新器，也没有办法远程推送。用户需要最后手动安装一次带更新器的版本，账户和设置会保留。
 那次的发布说明要写明这一点，README 已写。
 
-## 需要项目负责人做的事
+## 签名密钥
 
-私钥只由项目负责人创建和保管，不进仓库、Issue、PR 或聊天。**丢了私钥，已安装的版本就再也收不到更新；泄露了私钥，别人就能签出假更新。**
+私钥只由项目负责人创建和保管，不进仓库、Issue、PR、日志或聊天，也不留在开发机上：同一账号下的 Agent 都能读到账号里的文件。
+**丢了私钥，已安装的版本就再也收不到更新；泄露了私钥，别人就能签出假更新。**
 
-1. 在 Mac mini 的仓库目录运行 `go tool mygo keygen`。私钥写到 `~/Library/Application Support/mygo/update-keys/mygo-update.key`，
-   `build-macos.sh` 会从这里读取。另外在密码管理器里存一份备份。
-2. 在 GitHub 仓库的 Settings → Environments 新建 `release`，Deployment branches 只允许 `main`，
-   再把私钥内容存为这个环境的 secret `MYGO_UPDATER_PRIVATE_KEY`。不要存成仓库级 secret，否则任何能推分支的 Agent 都能改工作流读到它。
-3. 把公钥 `mygo-update.pub` 的内容（可以公开）写进 `mygo.json`：
-
-   ```json
-   "updates": {
-     "publicKey": "<mygo-update.pub 的内容>",
-     "github": "SamuelChung2010/MineGo-Launcher"
-   }
-   ```
+- 公钥写在 `mygo.json` 的 `updates.publicKey`，2026-12-24 由项目负责人提供。
+- 私钥只放两处：项目负责人的密码管理器，和 GitHub 仓库 `release` 环境的 secret `MYGO_UPDATER_PRIVATE_KEY`。
+  这个环境的 Deployment branches 只允许 `main`，Required reviewers 设为项目负责人，这样每次签名都要本人点同意。
+  不要存成仓库级 secret，否则任何能推分支的 Agent 都能改工作流读到它。
+- `go tool mygo keygen` 会把私钥写进用户配置目录的 `mygo/update-keys/`。存好之后删除这个目录里的 `mygo-update.key`。
+- 测试一律用另外生成的临时密钥。
 
 ## 放弃的方案
 
