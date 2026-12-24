@@ -57,9 +57,9 @@ MyGo v1.0.0-beta.15 原生 UI（锁定版本，升级须项目负责人批准并
 
 - 提交信息：`<范围>: <做了什么> (#NNN)`，例如 `download: verify size before rename (#12)`，英文、祈使句、≤72 字符。
   正文写原因。末尾加两行 trailer：`Agent: codex`、`Machine: m2`。
-- PR 标题：`#NNN: <结果>`。正文用模板，写 `Refs #NNN`（**不用** Closes/Fixes：最终 PR 合并后由 Task status 工作流自动关闭；合并后还有步骤的任务打 `keep-open` 标签）。
+- PR 标题：`#NNN: <结果>`。正文用模板，写 `Refs #NNN`（**不用** Closes/Fixes：最终 PR 合并后由 Task status 工作流自动关闭；合并后还有步骤的任务打 `keep-open`，需实机验收的打 `needs-real-machine`）。
 - 第一次提交后就开 **draft PR**（`gh pr create --draft`），让协调者看到进度；完成后 `gh pr ready`。草稿不跑 CI。
-- 合并一律 **Squash Merge**，由集成负责人或项目负责人执行。合并后远程分支自动删除，Task status 工作流自动标为 `status:done` 并关闭 Issue（带 `keep-open`、仍有打开的 PR 或状态为 `blocked`/`cancelled` 时不关闭）；本地用 `devflow cleanup` 单独回收工作树和分支，不再改 Issue 状态。
+- 合并一律 **Squash Merge**，由集成负责人或项目负责人执行。合并后远程分支自动删除，Task status 工作流自动标为 `status:done` 并关闭 Issue（带 `keep-open`、或带 `needs-real-machine` 且 PR 正文 L3 未勾选时标 `status:merged` 并保持打开；仍有打开的 PR 或状态为 `blocked`/`cancelled` 时不关闭）；本地用 `devflow cleanup` 单独回收工作树和分支，不再改 Issue 状态。
 - **禁止**（除非项目负责人在 Issue 中明确批准）：force push（含 `--force-with-lease`）、改写已推送历史
   （rebase/amend 已推送的提交）、直接推送 `main`、`git reset --hard`/`git clean -fdx`/`git checkout -- .`
   丢弃别人的或未保存的成果、`git worktree remove --force`、手工 `git branch -D`（devflow cleanup 在确认

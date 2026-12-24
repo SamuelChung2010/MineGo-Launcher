@@ -12,7 +12,10 @@ import (
 	"time"
 )
 
-const kindDeliveredPendingCleanup = "delivered, pending cleanup"
+const (
+	kindDeliveredPendingCleanup = "delivered, pending cleanup"
+	kindWaitingFollowUp         = "waiting follow-up"
+)
 
 // problem is something `status` wants a person or agent to act on.
 type problem struct {
@@ -271,9 +274,23 @@ func classifyIssueBranch(i *Issue, branch string, prs []PR, local bool, thisMach
 		switch {
 		case i.State == "CLOSED" && (st == "done" || st == "merged" || st == "cleanup"):
 			ps = append(ps, problem{kindDeliveredPendingCleanup, fmt.Sprintf("#%d %s", i.Number, branch), "go run ./tools/devflow cleanup " + strconv.Itoa(i.Number) + " -apply"})
-		case i.State == "OPEN" && (st == "merged" || st == "cleanup"):
-			// Legacy pre-#124 task: merged on main, awaiting local cleanup.
+		case i.State == "OPEN" && st == "cleanup":
+			// Legacy pre-#124 task stuck in cleanup.
 			ps = append(ps, problem{kindDeliveredPendingCleanup, fmt.Sprintf("#%d %s (legacy status:%s)", i.Number, branch, st), "go run ./tools/devflow cleanup " + strconv.Itoa(i.Number) + " -apply"})
+		case i.State == "OPEN" && st == "merged":
+			// Open status:merged means waiting for follow-up PR (keep-open) or L3 acceptance (needs-real-machine).
+			var reasons []string
+			if i.has("keep-open") {
+				reasons = append(reasons, "keep-open")
+			}
+			if i.has("needs-real-machine") {
+				reasons = append(reasons, "needs-real-machine")
+			}
+			if len(reasons) > 0 {
+				ps = append(ps, problem{kindWaitingFollowUp, fmt.Sprintf("#%d %s merged; waiting for follow-up (%s)", i.Number, branch, strings.Join(reasons, ", ")), "remove this merged branch with devflow cleanup " + strconv.Itoa(i.Number) + " -apply; issue stays open"})
+			} else {
+				ps = append(ps, problem{kindWaitingFollowUp, fmt.Sprintf("#%d %s merged; issue still open (status:merged)", i.Number, branch), "remove this merged branch with devflow cleanup " + strconv.Itoa(i.Number) + " -apply; coordinator checks follow-up or closes as done"})
+			}
 		case i.State == "OPEN" && (st == "blocked" || st == "cancelled"):
 			ps = append(ps, problem{"needs manual check", fmt.Sprintf("#%d %s merged while issue is open (status:%s)", i.Number, branch, st), "coordinator checks whether the merge was expected"})
 		case i.State == "OPEN" && i.has("keep-open"):

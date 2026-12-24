@@ -7,10 +7,12 @@
 
 ```
 Backlog ──ready──▶ Ready ──assign──▶ Assigned ──start──▶ In Progress ──PR ready──▶ Review ──squash merge──▶ Done (关闭)
-   ▲                                    │                   │    ▲                      │
-   └──────── 依赖未满足 ◀── Blocked ◀────┴───────────────────┘    └── 退回 draft / keep-open ──┘
+   ▲                                    │                   │    ▲                   │
+   └──────── 依赖未满足 ◀── Blocked ◀────┴───────────────────┘    ├── 退回 draft ─────┘
+                                                                 │                   ▼ (keep-open / needs-real-machine 且 L3 未勾选)
+                                                                 └── 后续 PR ◀─── Merged (保持打开，不占机器名额) ──验收完成──▶ Done (关闭)
             Paused（handoff 后，等重新指派） · Cancelled（不做了：关闭 PR，cleanup 仅回收本机）
-            status:merged、status:cleanup 留作识别旧任务，新任务合并后直接变为 status:done 并关闭。
+            status:cleanup 留作识别旧任务；status:merged 用于等待后续 PR 或实机验收的任务。
 ```
 
 | 迁移 | 谁 | 怎么做 | 检查 |
@@ -21,8 +23,11 @@ Backlog ──ready──▶ Ready ──assign──▶ Assigned ──start─
 | Assigned → Assigned（改派未开工的任务） | 协调者 | 同上，换 `-agent`/`-machine` | origin 上没有同号任务分支；已开工的走 handoff |
 | Assigned → In Progress | 任务负责人 | `devflow start <n> -slug <slug>`（或 `-adopt <路径>`） | 标签指派给自己；origin 上没有同号分支；本机没有同号工作树 |
 | In Progress → Review | 自动 | `gh pr ready`（Task status 工作流改标签） | CI 必须通过才能合并 |
-| Review → In Progress | 自动 | `gh pr ready --undo` 退回草稿，或带 `keep-open` 的 PR 合并 | — |
-| Review → Done（关闭） | 自动 | GitHub 上 Squash Merge 入 main（Task status 工作流写 `status:done`、关闭 Issue 并留言） | 同仓库任务分支、无 `keep-open`、无其他打开 PR、非 `blocked`/`cancelled` |
+| Review → In Progress | 自动 | `gh pr ready --undo` 退回草稿 | — |
+| Review → Merged（保持打开） | 自动 | 带 `keep-open`、或带 `needs-real-machine` 且 PR 正文 L3 未勾选的 PR 合入 main（标 `status:merged`，不占机器名额；L3 未勾选留言“等待实机验收”） | 同仓库任务分支 |
+| Merged → In Progress / Review | 自动 | 在 `status:merged` 的开放 Issue 上再开后续 PR 或标 ready（Task status 工作流切换） | Issue 未关闭 |
+| Merged → Done（关闭） | 协调者 / 自动 | 实机验收完成后由协调者改为 `status:done` 并关闭；或移除 `keep-open` 后合并最终 PR 自动关闭 | — |
+| Review → Done（关闭） | 自动 | GitHub 上 Squash Merge 入 main（Task status 工作流写 `status:done`、关闭 Issue 并留言） | 同仓库任务分支、无 `keep-open`、非未勾选的 `needs-real-machine`、无其他打开 PR、非 `blocked`/`cancelled` |
 | 本机回收（不改 Issue 状态） | 任务负责人（在任务所在机器） | `devflow cleanup <n> -apply`（只删本机工作树/分支并留言，评论失败不算清理失败） | PR 已合并（或已取消且 PR 关闭）、本地分支不含 PR 之外的提交、工作树干净 |
 | 任意 → Blocked | 任何人 | 改标签 + 评论写清等待什么 | — |
 | In Progress → Paused | 任务负责人 | `devflow handoff <n> -note "..."` | 已提交、已推送 |
@@ -100,8 +105,12 @@ gh pr ready                                           # 完成：按模板填写
    在 PR 的“审查记录”写结论；需要修改时在 PR 评论，由作者改。
 3. 集成负责人（项目负责人或其授权者）确认 CI 绿、审查记录在、无冲突，按 ROADMAP 的集成顺序 **Squash Merge**。
    Squash 提交标题用 PR 标题（`#12: download engine`）。
-4. 合并后远程任务分支由 GitHub 自动删除；Task status 工作流自动把任务标为 `status:done`、关闭 Issue 并留言。
-   以下情况不关闭：Issue 带 `keep-open`（退回 `status:in-progress`）、同一任务还有其他打开的 PR、状态是 `blocked` 或 `cancelled`（留言提醒协调者）。
+4. 合并后远程任务分支由 GitHub 自动删除；Task status 工作流按任务分支分组串行处理（`task-status-<branch>`，避免并发取消其他 PR 的合并事件），自动把任务标为 `status:done`、关闭 Issue 并留言。
+   以下情况不关闭：
+   - Issue 带 `keep-open`：标 `status:merged` 并保持打开（不占机器名额）；后续再开 PR 时工作流可从 `status:merged` 切回 `status:in-progress` 或 `status:review`。
+   - Issue 带 `needs-real-machine` 且 PR 正文 `L3 实机` 未勾选：标 `status:merged`、保持打开，并留言“等待实机验收”；验收完成后由协调者改为 `status:done` 并关闭。
+   - 同一任务还有其他打开的 PR：保持打开并列出仍打开的 PR。
+   - 状态是 `blocked` 或 `cancelled`：不改标签、不关闭，留言提醒协调者。
    事件乱序或重放时工作流会先读 Issue 实际状态，已关闭的 Issue 不会被迟到的 review 事件改回去；关单失败可直接重跑工作流。
 5. 负责人在**任务所在机器**运行 `devflow cleanup 12 -apply`，只回收本机工作树和分支并留一条清理评论（评论失败不算清理失败），不改 Issue 标签、不关闭 Issue。
    注意：升级到本流程后，各机器应先更新主 clone，避免旧版 `devflow cleanup` 临时改写已关闭 Issue 的标签。
@@ -134,7 +143,7 @@ go run ./tools/devflow prune           # 只读：git worktree prune 与 remote 
 go run ./tools/devflow cleanup         # 只读：哪些任务可以安全回收、哪些不能及原因
 ```
 
-`status` 将发现分为两类：**已交付，待本机回收**（`delivered, pending cleanup`，包括已关闭且为 `status:done`、以及旧版 `status:merged`/`status:cleanup` 的任务）与**需要人工核对**（可 prune 的工作树、detached 工作树、没有任务的工作树、没有登记的任务分支、没推送的提交、
+`status` 将发现分为两类：**已交付，待本机回收**（`delivered, pending cleanup`，包括已关闭且为 `status:done` / 旧版 `status:merged` / `status:cleanup` 的任务）与**需要人工核对**（包括 `waiting follow-up`：仍打开的 `status:merged` 任务，即等待后续 PR 或实机验收；以及可 prune 的工作树、detached 工作树、没有任务的工作树、没有登记的任务分支、没推送的提交、
 状态不一致的已合并分支、长时间没有提交的进行中任务、Issue 已关闭但分支还在、指派前就开工、工作树在错误的机器、
 没有分支的进行中 Issue、不来自任务分支的 PR）。**先看报告，再执行清理**；prune 先 dry-run，确认后再 `prune -apply`。
 

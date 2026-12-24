@@ -2,8 +2,12 @@
 # issue on final merge into main:
 #   ready for review -> status:review
 #   back to draft    -> status:in-progress
-#   merged into main -> status:done and close (unless keep-open, another open
-#                       PR for the same task, or status:blocked / status:cancelled)
+#   merged into main -> status:done and close, EXCEPT:
+#     - status:blocked / status:cancelled: keep unchanged, notify coordinator
+#     - keep-open: status:merged, keep open (does not occupy machine quota)
+#     - needs-real-machine and PR body L3 unchecked: status:merged, keep open
+#       and comment "等待实机验收" (coordinator closes after L3 acceptance)
+#     - another open PR for the same task: keep open and list the open PR(s)
 #
 # Local worktree cleanup runs separately via `devflow cleanup` and no longer
 # changes issue state. Closing a PR without merging changes nothing: the
@@ -18,8 +22,10 @@ permissions:
   issues: write
   pull-requests: read
 
+# Group by PR head branch so concurrent events on different PRs never replace
+# each other's pending runs in the concurrency queue.
 concurrency:
-  group: task-status
+  group: task-status-${{ github.event.pull_request.head.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -38,6 +44,7 @@ jobs:
           MERGED: ${{ github.event.pull_request.merged }}
           DRAFT: ${{ github.event.pull_request.draft }}
           PR: ${{ github.event.pull_request.number }}
+          PR_BODY: ${{ github.event.pull_request.body }}
         run: |
           set -euo pipefail
 
@@ -82,6 +89,10 @@ jobs:
             printf '%s\n' "$all_labels" | grep -Fxq -- "$1"
           }
 
+          l3_checked() {
+            printf '%s\n' "${PR_BODY:-}" | tr -d '\r' | grep -Eqi '^[[:space:]]*[-*][[:space:]]+\[[xX]\][[:space:]]+\**L3([^0-9A-Za-z]|$)'
+          }
+
           set_status() {
             target="status:$1"
             current_statuses=$(printf '%s\n' "$all_labels" | grep -E '^status:' || true)
@@ -109,12 +120,14 @@ jobs:
           if has_label "status:cancelled"; then cancelled=true; fi
 
           # Non-merge events: opened, reopened, ready_for_review, converted_to_draft.
+          # status:merged is allowed to transition back to in-progress/review when
+          # a follow-up PR is opened on a keep-open or needs-real-machine issue.
           if [ "$ACTION" != "closed" ]; then
             if [ "$issue_state" = "CLOSED" ]; then
               echo "Issue #$n is already closed; ignoring $ACTION from PR #$PR"
               exit 0
             fi
-            if [ "$blocked" = true ] || [ "$cancelled" = true ] || has_label "status:done" || has_label "status:merged" || has_label "status:cleanup"; then
+            if [ "$blocked" = true ] || [ "$cancelled" = true ] || has_label "status:done" || has_label "status:cleanup"; then
               echo "Issue #$n has protected status; ignoring $ACTION from PR #$PR"
               exit 0
             fi
@@ -146,10 +159,23 @@ jobs:
             exit 0
           fi
 
-          if has_label "keep-open"; then
-            set_status "in-progress"
-            gh issue comment "$n" --repo "$REPO" --body "**Merged** via #$PR. Kept open because of \`keep-open\` (\`status:in-progress\`). Remove \`keep-open\` before merging the final PR so this issue closes automatically."
-            echo "#$n -> status:in-progress (keep-open)"
+          keep_open=false
+          needs_l3=false
+          if has_label "keep-open"; then keep_open=true; fi
+          if has_label "needs-real-machine" && ! l3_checked; then needs_l3=true; fi
+
+          if [ "$keep_open" = true ] || [ "$needs_l3" = true ]; then
+            set_status "merged"
+            if [ "$keep_open" = true ] && [ "$needs_l3" = true ]; then
+              gh issue comment "$n" --repo "$REPO" --body "**Merged** via #$PR. Marked \`status:merged\` and kept open because of \`keep-open\` and \`needs-real-machine\` (等待实机验收，PR 正文 L3 实机未勾选)."
+              echo "#$n -> status:merged (keep-open, needs-real-machine)"
+            elif [ "$keep_open" = true ]; then
+              gh issue comment "$n" --repo "$REPO" --body "**Merged** via #$PR. Marked \`status:merged\` and kept open because of \`keep-open\`. Remove \`keep-open\` before merging the final PR so this issue closes automatically."
+              echo "#$n -> status:merged (keep-open)"
+            else
+              gh issue comment "$n" --repo "$REPO" --body "**Merged** via #$PR. Marked \`status:merged\` and kept open：等待实机验收（Issue 带 \`needs-real-machine\`，PR 正文 L3 实机未勾选）。验收完成后，由协调者改为 \`status:done\` 并关闭。"
+              echo "#$n -> status:merged (needs-real-machine: waiting for L3)"
+            fi
             exit 0
           fi
 

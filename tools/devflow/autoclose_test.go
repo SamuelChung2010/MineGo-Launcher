@@ -396,6 +396,7 @@ type workflowEvent struct {
 	merged   bool
 	draft    bool
 	pr       int
+	prBody   string
 }
 
 func runWorkflowScript(t *testing.T, bash, ghDir, script string, ev workflowEvent, state fakeGHState) (fakeGHState, [][]string, string, error) {
@@ -436,6 +437,7 @@ func runWorkflowScript(t *testing.T, bash, ghDir, script string, ev workflowEven
 		fmt.Sprintf("MERGED=%t", ev.merged),
 		fmt.Sprintf("DRAFT=%t", ev.draft),
 		fmt.Sprintf("PR=%d", ev.pr),
+		"PR_BODY="+ev.prBody,
 	)
 	out, err := cmd.CombinedOutput()
 	return readFakeGHState(t, stateFile), readFakeGHLog(t, logFile), string(out), err
@@ -470,7 +472,7 @@ func TestTaskStatusWorkflow(t *testing.T) {
 		}
 	})
 
-	t.Run("keep-open returns to status:in-progress without closing", func(t *testing.T) {
+	t.Run("keep-open sets status:merged without closing", func(t *testing.T) {
 		st, calls, out, err := runWorkflowScript(t, bash, ghDir, script, workflowEvent{
 			branch: "task/104-release-beta1", action: "closed", merged: true, pr: 105,
 		}, fakeGHState{
@@ -482,14 +484,59 @@ func TestTaskStatusWorkflow(t *testing.T) {
 			t.Fatalf("unexpected error: %v\n%s", err, out)
 		}
 		got := st.Issues["104"]
-		if got.State != "OPEN" || !slices.Contains(got.Labels, "status:in-progress") || slices.Contains(got.Labels, "status:done") {
+		if got.State != "OPEN" || !slices.Contains(got.Labels, "status:merged") || slices.Contains(got.Labels, "status:done") || slices.Contains(got.Labels, "status:in-progress") {
 			t.Fatalf("issue = %+v", got)
 		}
 		if hasGHCall(calls, "issue", "close") {
 			t.Fatalf("must not close keep-open issue, calls=%v", calls)
 		}
-		if len(st.Comments) != 1 || !strings.Contains(st.Comments[0], "keep-open") {
+		if len(st.Comments) != 1 || !strings.Contains(st.Comments[0], "keep-open") || !strings.Contains(st.Comments[0], "status:merged") {
 			t.Fatalf("comments = %v", st.Comments)
+		}
+	})
+
+	t.Run("needs-real-machine respects L3 checkbox", func(t *testing.T) {
+		cases := []struct {
+			name      string
+			labels    []string
+			body      string
+			wantState string
+			wantLabel string
+			wantMsg   string
+		}{
+			{"L3 unchecked keeps open as merged", []string{"status:review", "needs-real-machine"}, "## 验证\n- [ ] L3 实机：未执行\n", "OPEN", "status:merged", "等待实机验收"},
+			{"empty body keeps open as merged", []string{"status:review", "needs-real-machine"}, "", "OPEN", "status:merged", "等待实机验收"},
+			{"L30 does not satisfy L3", []string{"status:review", "needs-real-machine"}, "- [x] L30 other check\n", "OPEN", "status:merged", "等待实机验收"},
+			{"keep-open and unchecked L3 mention both", []string{"status:review", "keep-open", "needs-real-machine"}, "- [ ] L3 实机：待测\n", "OPEN", "status:merged", "等待实机验收"},
+			{"L3 checked lowercase closes", []string{"status:review", "needs-real-machine"}, "## 验证\n- [x] L3 实机：Windows 11 已验证\n", "CLOSED", "status:done", "status:done"},
+			{"L3 checked uppercase with CRLF closes", []string{"status:review", "needs-real-machine"}, "## 验证\r\n- [X] L3 实机：macOS arm64\r\n", "CLOSED", "status:done", "status:done"},
+		}
+		for _, c := range cases {
+			t.Run(c.name, func(t *testing.T) {
+				st, calls, out, err := runWorkflowScript(t, bash, ghDir, script, workflowEvent{
+					branch: "task/120-auto-update", action: "closed", merged: true, pr: 122, prBody: c.body,
+				}, fakeGHState{
+					Issues: map[string]*fakeIssueState{
+						"120": {Number: 120, State: "OPEN", Labels: c.labels},
+					},
+				})
+				if err != nil {
+					t.Fatalf("unexpected error: %v\n%s", err, out)
+				}
+				got := st.Issues["120"]
+				if got.State != c.wantState || !slices.Contains(got.Labels, c.wantLabel) {
+					t.Fatalf("issue = %+v, want state=%s label=%s", got, c.wantState, c.wantLabel)
+				}
+				if c.wantState == "OPEN" && hasGHCall(calls, "issue", "close") {
+					t.Fatalf("must not close issue, calls=%v", calls)
+				}
+				if len(st.Comments) != 1 || !strings.Contains(st.Comments[0], c.wantMsg) {
+					t.Fatalf("comments = %v, want substring %q", st.Comments, c.wantMsg)
+				}
+				if strings.Contains(c.name, "both") && !strings.Contains(st.Comments[0], "keep-open") {
+					t.Fatalf("expected comment to mention keep-open too, got %v", st.Comments)
+				}
+			})
 		}
 	})
 
@@ -681,15 +728,23 @@ func TestTaskStatusWorkflow(t *testing.T) {
 					"104": {Number: 104, State: "OPEN", Labels: []string{"status:review", "keep-open"}},
 				},
 			}
-			// First merge: PR #105 (task/104-release-beta1).
+			// First merge: PR #105 (task/104-release-beta1) -> status:merged (keeps open without holding a machine slot).
 			st, _, out, err := runWorkflowScript(t, bash, ghDir, script, workflowEvent{
 				branch: "task/104-release-beta1", action: "closed", merged: true, pr: 105,
 			}, st)
 			if err != nil {
 				t.Fatalf("PR #105: %v\n%s", err, out)
 			}
-			if st.Issues["104"].State != "OPEN" || !slices.Contains(st.Issues["104"].Labels, "status:in-progress") {
+			if st.Issues["104"].State != "OPEN" || !slices.Contains(st.Issues["104"].Labels, "status:merged") {
 				t.Fatalf("after #105: %+v", st.Issues["104"])
+			}
+
+			// Opening follow-up draft PR #106 transitions status:merged -> status:in-progress.
+			st, _, out, err = runWorkflowScript(t, bash, ghDir, script, workflowEvent{
+				branch: "task/104-readme-latest", action: "opened", draft: true, pr: 106,
+			}, st)
+			if err != nil || !slices.Contains(st.Issues["104"].Labels, "status:in-progress") || slices.Contains(st.Issues["104"].Labels, "status:merged") {
+				t.Fatalf("PR #106 opened draft: err=%v out=%s issue=%+v", err, out, st.Issues["104"])
 			}
 
 			// Coordinator removes keep-open before merging #106.
@@ -708,6 +763,22 @@ func TestTaskStatusWorkflow(t *testing.T) {
 			}
 			if st.Issues["104"].State != "CLOSED" || !slices.Equal(st.Issues["104"].Labels, []string{"status:done"}) {
 				t.Fatalf("after #106: %+v", st.Issues["104"])
+			}
+		})
+
+		t.Run("follow-up PR ready moves open status:merged directly to status:review", func(t *testing.T) {
+			st, _, out, err := runWorkflowScript(t, bash, ghDir, script, workflowEvent{
+				branch: "task/104-readme-latest", action: "ready_for_review", draft: false, pr: 106,
+			}, fakeGHState{
+				Issues: map[string]*fakeIssueState{
+					"104": {Number: 104, State: "OPEN", Labels: []string{"status:merged", "keep-open"}},
+				},
+			})
+			if err != nil {
+				t.Fatalf("unexpected error: %v\n%s", err, out)
+			}
+			if !slices.Contains(st.Issues["104"].Labels, "status:review") || slices.Contains(st.Issues["104"].Labels, "status:merged") {
+				t.Fatalf("expected status:review, got %+v", st.Issues["104"])
 			}
 		})
 
@@ -768,6 +839,41 @@ func TestTaskStatusWorkflow(t *testing.T) {
 			}
 		})
 	})
+}
+
+func TestTaskStatusWorkflowConcurrency(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "task-status.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
+	inBlock := false
+	var groupLine, cancelLine string
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "concurrency:" {
+			inBlock = true
+			continue
+		}
+		if !inBlock {
+			continue
+		}
+		if trimmed != "" && !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "\t") {
+			break
+		}
+		if strings.HasPrefix(trimmed, "group:") {
+			groupLine = trimmed
+		}
+		if strings.HasPrefix(trimmed, "cancel-in-progress:") {
+			cancelLine = trimmed
+		}
+	}
+	if !strings.Contains(groupLine, "github.event.pull_request.head.ref") {
+		t.Fatalf("concurrency group must include PR head branch, got %q", groupLine)
+	}
+	if cancelLine != "cancel-in-progress: false" {
+		t.Fatalf("concurrency must set cancel-in-progress: false, got %q", cancelLine)
+	}
 }
 
 func setupCleanupRepo(t *testing.T, n int, branch string) (mainDir, wtDir, tip string) {
@@ -930,8 +1036,11 @@ func TestClassifyIssueBranch(t *testing.T) {
 		{"closed done merged local", mkIssue(1, "CLOSED", "status:done"), merged, true, true, kindDeliveredPendingCleanup},
 		{"closed legacy merged local", mkIssue(2, "CLOSED", "status:merged"), merged, true, true, kindDeliveredPendingCleanup},
 		{"closed legacy cleanup local", mkIssue(3, "CLOSED", "status:cleanup"), merged, true, true, kindDeliveredPendingCleanup},
-		{"open legacy merged local", mkIssue(4, "OPEN", "status:merged"), merged, true, true, kindDeliveredPendingCleanup},
-		{"open legacy cleanup local", mkIssue(5, "OPEN", "status:cleanup"), merged, true, true, kindDeliveredPendingCleanup},
+		{"open merged with keep-open", mkIssue(4, "OPEN", "status:merged", "keep-open"), merged, true, false, kindWaitingFollowUp},
+		{"open merged with needs-real-machine", mkIssue(5, "OPEN", "status:merged", "needs-real-machine"), merged, true, false, kindWaitingFollowUp},
+		{"open merged with both labels", mkIssue(14, "OPEN", "status:merged", "keep-open", "needs-real-machine"), merged, true, false, kindWaitingFollowUp},
+		{"open merged without labels", mkIssue(15, "OPEN", "status:merged"), merged, true, false, kindWaitingFollowUp},
+		{"open legacy cleanup local", mkIssue(16, "OPEN", "status:cleanup"), merged, true, true, kindDeliveredPendingCleanup},
 		{"open keep-open merged local", mkIssue(6, "OPEN", "status:in-progress", "keep-open"), merged, true, false, "needs manual check"},
 		{"open blocked merged local", mkIssue(7, "OPEN", "status:blocked"), merged, true, false, "needs manual check"},
 		{"open cancelled merged local", mkIssue(8, "OPEN", "status:cancelled"), merged, true, false, "needs manual check"},
