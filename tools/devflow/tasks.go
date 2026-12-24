@@ -114,11 +114,19 @@ func checkDependencies(main string, is *Issue) error {
 // An assignment can succeed even if posting its instructions fails. On a
 // retry, look only at the latest lifecycle entry, including a prior handoff.
 func lastAssignment(main string, n int) (string, error) {
-	comments, err := apiList[struct{ Body string }](main, fmt.Sprintf("issues/%d/comments?per_page=100", n))
+	comments, err := apiList[struct {
+		Body        string
+		Association string `json:"author_association"`
+	}](main, fmt.Sprintf("issues/%d/comments?per_page=100", n))
 	if err != nil {
 		return "", err
 	}
 	for _, c := range slices.Backward(comments) {
+		switch c.Association {
+		case "OWNER", "MEMBER", "COLLABORATOR":
+		default:
+			continue
+		}
 		for _, prefix := range []string{"**Assigned**", "**Started**", "**Resumed**", "**Handoff**"} {
 			if strings.HasPrefix(c.Body, prefix) {
 				return c.Body, nil
@@ -353,6 +361,15 @@ func runStart(args []string) error {
 		if samePath(w.Path, main) {
 			return errors.New("the main clone stays on main; adopt a linked worktree")
 		}
+		slugSet := false
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "slug" {
+				slugSet = true
+			}
+		})
+		if id, _, ok := parseTaskBranch(w.Branch); !slugSet && ok && id == n {
+			branch = w.Branch
+		}
 		switch {
 		case w.Detached:
 			steps = append(steps, []string{"-C", path, "switch", "--no-track", "-c", branch})
@@ -502,6 +519,13 @@ func runHandoff(args []string) error {
 		steps = append(steps, []string{"worktree", "remove", w.Path})
 	}
 	steps = append(steps, []string{"branch", "-d", branch})
+	// Keep the locked worktree available for retry if the issue changed or
+	// GitHub rejected the write.
+	if !*dry {
+		if err := setStatus(main, is, "paused"); err != nil {
+			return err
+		}
+	}
 	for _, s := range steps {
 		fmt.Println("git", strings.Join(s, " "))
 		if *dry {
@@ -514,9 +538,6 @@ func runHandoff(args []string) error {
 	if *dry {
 		fmt.Println("(dry run: nothing changed)")
 		return nil
-	}
-	if err := setStatus(main, is, "paused"); err != nil {
-		return err
 	}
 	body := fmt.Sprintf("**Handoff** (%s) from `%s` on `%s`\n\nBranch `%s` is pushed at `%.10s`; the worktree on `%s` was removed. The next owner continues with `go run ./tools/devflow start %d -resume` after the coordinator assigns it.\n\n%s",
 		now(), is.labelWith("agent"), machineID(main), branch, local, machineID(main), n, *note)

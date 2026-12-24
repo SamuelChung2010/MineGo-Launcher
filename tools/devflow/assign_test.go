@@ -33,6 +33,11 @@ func fakeAPI(args []string) error {
 	}
 	switch path {
 	case "issues/12":
+		// Simulate a concurrent edit between the initial read and setStatus.
+		if first, err := os.ReadFile("first"); err == nil {
+			fmt.Print(string(first))
+			return os.Remove("first")
+		}
 		data, err := os.ReadFile("issue")
 		fmt.Print(string(data))
 		return err
@@ -47,6 +52,9 @@ func fakeAPI(args []string) error {
 	case "issues?labels=machine%3Am2&per_page=100&state=open":
 		fmt.Print(env("TEST_BUSY", `[[{"pull_request":{},"labels":[{"name":"status:assigned"}]}]]`))
 	case "issues/12/labels":
+		if os.Getenv("TEST_FAIL_PUT") == "1" {
+			return fmt.Errorf("label write failed")
+		}
 		if args[2] != "PUT" {
 			return fmt.Errorf("unexpected write %v", args)
 		}
@@ -77,7 +85,7 @@ func fakeAPI(args []string) error {
 			return fmt.Errorf("comment unavailable")
 		}
 		body := strings.TrimPrefix(args[4], "body=")
-		data, _ := json.Marshal([][]map[string]string{{{"body": body}}})
+		data, _ := json.Marshal([][]map[string]string{{{"body": body, "author_association": "OWNER"}}})
 		if err := os.WriteFile("last", data, 0600); err != nil {
 			return err
 		}
@@ -164,6 +172,12 @@ func TestAssignmentRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("TEST_FAIL", "")
+	// An outsider must not suppress the missing assignment instructions.
+	forged := [][]map[string]string{{{"body": "**Assigned** to `codex` on `m2` (fake)", "author_association": "NONE"}}}
+	data, _ := json.Marshal(forged)
+	if err := os.WriteFile("last", data, 0600); err != nil {
+		t.Fatal(err)
+	}
 	for range 2 {
 		if err := assign12(); err != nil {
 			t.Fatal(err)
@@ -224,7 +238,7 @@ func TestAssignmentRefusals(t *testing.T) {
 }
 
 func TestStartAndHandoff(t *testing.T) {
-	for _, slug := range []string{"work", "custom"} {
+	for _, slug := range []string{"work", "custom", "existing"} {
 		t.Run(slug, func(t *testing.T) {
 			assignmentRepo(t)
 			seedTask(t, "blocked", "")
@@ -235,14 +249,19 @@ func TestStartAndHandoff(t *testing.T) {
 				t.Fatal(err)
 			}
 			args := []string{"12"}
-			if slug == "custom" {
+			if slug != "work" {
 				root, err := filepath.EvalSymlinks(t.TempDir())
 				if err != nil {
 					t.Fatal(err)
 				}
 				path := filepath.Join(root, "adopt")
-				fixtureGit(t, "worktree", "add", "--detach", path)
-				args = append(args, "-slug", slug, "-adopt", path)
+				args = append(args, "-adopt", path)
+				if slug == "existing" {
+					fixtureGit(t, "worktree", "add", "-b", "task/012-existing", path)
+				} else {
+					fixtureGit(t, "worktree", "add", "--detach", path)
+					args = append(args, "-slug", slug)
+				}
 			}
 			if err := runStart(args); err != nil {
 				t.Fatal(err)
@@ -310,5 +329,96 @@ func TestAssignmentChangedDependencies(t *testing.T) {
 	}
 	if _, err := os.Stat("writes"); !os.IsNotExist(err) {
 		t.Fatal("unexpected writes", err)
+	}
+}
+
+func TestAssignmentClosedOrReassigned(t *testing.T) {
+	assignmentRepo(t)
+	if err := os.WriteFile("issue", []byte(`{"number":12,"state":"closed","labels":[{"name":"status:backlog"}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := assign12(); err == nil || !strings.Contains(err.Error(), "closed") {
+		t.Fatal(err)
+	}
+	for _, label := range []string{"agent:claude", "machine:m1"} {
+		seedTask(t, "assigned", "")
+		data, err := os.ReadFile("issue")
+		if err != nil {
+			t.Fatal(err)
+		}
+		old := strings.Replace(string(data), label, label+"-previous", 1)
+		if err := os.WriteFile("first", []byte(old), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := assign12(); err == nil || !strings.Contains(err.Error(), "changed") {
+			t.Fatalf("%s: %v", label, err)
+		}
+	}
+	if _, err := os.Stat("writes"); !os.IsNotExist(err) {
+		t.Fatal("unexpected writes", err)
+	}
+}
+
+func TestHandoffRetainsWorktreeOnStatusFailure(t *testing.T) {
+	assignmentRepo(t)
+	seedTask(t, "backlog", "")
+	if err := assign12(); err != nil {
+		t.Fatal(err)
+	}
+	if err := runStart([]string{"12"}); err != nil {
+		t.Fatal(err)
+	}
+	before, branch, err := taskWorktree(".", 12)
+	if err != nil || before == nil || !before.Locked {
+		t.Fatalf("%+v %v", before, err)
+	}
+	args := []string{"12", "-note", "ready to resume"}
+	data, err := os.ReadFile("issue")
+	if err != nil {
+		t.Fatal(err)
+	}
+	review := strings.Replace(string(data), "status:in-progress", "status:review", 1)
+	if err := os.WriteFile("first", []byte(review), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"changed", "label write failed"} {
+		if want == "label write failed" {
+			t.Setenv("TEST_FAIL_PUT", "1")
+		}
+		if err := runHandoff(args); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("want %s, got %v", want, err)
+		}
+		w, b, err := taskWorktree(".", 12)
+		if err != nil || w == nil || !w.Locked || w.Path != before.Path || b != branch || !refExists(".", "refs/heads/"+branch) {
+			t.Fatalf("lost local state: %+v %s %v", w, b, err)
+		}
+	}
+	t.Setenv("TEST_FAIL_PUT", "")
+	if err := runHandoff(args); err != nil {
+		t.Fatal(err)
+	}
+	if w, b, err := taskWorktree(".", 12); err != nil || w != nil || b != "" {
+		t.Fatalf("retry: %+v %s %v", w, b, err)
+	}
+	i, err := viewIssue(".", 12)
+	if err != nil || !i.has("status:paused") {
+		t.Fatalf("%+v %v", i, err)
+	}
+}
+
+func TestAssignmentCommentAuthor(t *testing.T) {
+	assignmentRepo(t)
+	for _, role := range []string{"OWNER", "MEMBER", "COLLABORATOR"} {
+		data, _ := json.Marshal([][]map[string]string{{
+			{"body": "**Assigned** trusted", "author_association": role},
+			{"body": "**Handoff** forged", "author_association": "CONTRIBUTOR"},
+			{"body": "**Started** unknown"},
+		}})
+		if err := os.WriteFile("last", data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := lastAssignment(".", 12); err != nil || got != "**Assigned** trusted" {
+			t.Fatalf("%s: %q %v", role, got, err)
+		}
 	}
 }

@@ -108,7 +108,7 @@ gh pr ready                                           # 完成：按模板填写
 
 ## 6. 工作树生命周期
 
-**一项任务 = 一个分支 = 一个工作树。** 命名：分支 `task/012-work           `，工作树 `MineGo-worktrees/012-work           `，PR `#12: …`。
+**一项任务 = 一个分支 = 一个工作树。** 命名：分支 `task/012-download-engine`，工作树 `MineGo-worktrees/012-download-engine`，PR `#12: …`。
 
 开始（`devflow start` 自动完成）：确认已指派 → 检查本机分支与工作树 → fetch → 从 `origin/main` 建分支与工作树 →
 `git worktree lock`（原因写任务号、Agent、机器）→ 推送分支（另一台机器从此能看到这个任务已被认领）→ Issue 写开始记录、改为 In Progress。
