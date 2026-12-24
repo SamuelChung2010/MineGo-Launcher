@@ -1,8 +1,21 @@
-# Keeps a task's status label in step with its pull request, so nobody has to
-# remember: ready for review -> status:review, back to draft -> status:in-progress,
-# merged -> status:merged (cleanup pending). The issue is the one the task branch
-# names: task/012-slug -> #12. Closing without merging changes nothing: the
-# coordinator decides between paused and cancelled.
+# Keeps a task's status label in step with its pull request and closes the
+# issue on final merge into main:
+#   ready for review -> status:review
+#   back to draft    -> status:in-progress
+#   merged into main -> status:done and close, EXCEPT:
+#     - status:blocked / status:cancelled: keep unchanged, notify coordinator
+#     - another PR for the same task merged in the same second: status:merged,
+#       keep open and notify coordinator
+#     - keep-open: status:merged, keep open (does not occupy machine quota)
+#     - needs-real-machine and PR body "L3 实机" missing, unchecked, or
+#       ambiguous: status:merged, keep open and comment "等待实机验收"
+#     - another open PR for the same task: keep open and list the open PR(s)
+#
+# No concurrency group is set so pending merge events are never cancelled by
+# newer events. Every run fetches live PR and issue state, ignores stale
+# non-merge events and superseded merged PRs, and re-reads the issue right
+# before writing. Local cleanup runs separately via `devflow cleanup` and no
+# longer changes issue state.
 name: Task status
 
 on:
@@ -18,32 +31,335 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Update the task's status label
+      - name: Update the task's status label and close on final merge
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
           BRANCH: ${{ github.event.pull_request.head.ref }}
           ACTION: ${{ github.event.action }}
-          MERGED: ${{ github.event.pull_request.merged }}
-          DRAFT: ${{ github.event.pull_request.draft }}
           PR: ${{ github.event.pull_request.number }}
         run: |
-          n=$(printf '%s' "$BRANCH" | sed -nE 's#^task/0*([0-9]+)-.*#\1#p')
-          if [ -z "$n" ]; then echo "Not a task branch: $BRANCH"; exit 0; fi
-          case "$ACTION" in
-            closed) [ "$MERGED" = "true" ] && status=merged || status="" ;;
-            opened|reopened|ready_for_review) [ "$DRAFT" = "true" ] && status=in-progress || status=review ;;
-            converted_to_draft) status=in-progress ;;
-            *) status="" ;;
-          esac
-          if [ -z "$status" ]; then echo "Nothing to change for $ACTION"; exit 0; fi
-          current=$(gh issue view "$n" --repo "$REPO" --json labels --jq '[.labels[].name | select(startswith("status:"))] | join(" ")')
-          args=(--add-label "status:$status")
-          for l in $current; do
-            if [ "$l" != "status:$status" ]; then args+=(--remove-label "$l"); fi
-          done
-          gh issue edit "$n" --repo "$REPO" "${args[@]}"
-          if [ "$status" = "merged" ]; then
-            gh issue comment "$n" --repo "$REPO" --body "**Merged** via #$PR. Its owner now cleans up on the task's machine: \`go run ./tools/devflow cleanup $n -apply\` (removes the worktree and branches, closes this issue)."
+          set -euo pipefail
+
+          task_num_re='^task/0*([1-9][0-9]*)-'
+          parse_task_num() {
+            if [[ "$1" =~ $task_num_re ]]; then
+              REPLY="${BASH_REMATCH[1]}"
+            else
+              REPLY=""
+            fi
+          }
+
+          # Fast pre-filter using event metadata; live PR data is re-verified below.
+          if [ "$HEAD_REPO" != "$REPO" ]; then
+            echo "Ignoring cross-repository PR #$PR (head repo: ${HEAD_REPO:-<deleted>})"
+            exit 0
           fi
-          echo "#$n -> status:$status"
+          if [ "$BASE_REF" != "main" ]; then
+            echo "Ignoring PR #$PR targeting non-main branch: $BASE_REF"
+            exit 0
+          fi
+          parse_task_num "$BRANCH"
+          if [ -z "$REPLY" ]; then
+            echo "Not a task branch: $BRANCH"
+            exit 0
+          fi
+
+          pr_state=""
+          pr_merged=""
+          pr_draft=""
+          base_ref=""
+          branch=""
+          head_repo=""
+          pr_merged_at=""
+          pr_body=""
+
+          # Fetch live PR metadata and multiline body in a single gh api request
+          # instead of trusting the event snapshot.
+          read_pr() {
+            local raw _body_sep
+            raw=$(gh api "repos/$REPO/pulls/$PR" --jq '[(.state // ""), (.merged | tostring), (.draft | tostring), (.base.ref // ""), (.head.ref // ""), (.head.repo.full_name // ""), (.merged_at // ""), "---BODY---", (.body // "")] | join("\n")')
+            {
+              IFS= read -r pr_state
+              IFS= read -r pr_merged
+              IFS= read -r pr_draft
+              IFS= read -r base_ref
+              IFS= read -r branch
+              IFS= read -r head_repo
+              IFS= read -r pr_merged_at
+              IFS= read -r _body_sep
+              IFS= read -r -d '' pr_body || true
+            } <<< "$raw"
+            pr_state=${pr_state%$'\r'}
+            pr_merged=${pr_merged%$'\r'}
+            pr_draft=${pr_draft%$'\r'}
+            base_ref=${base_ref%$'\r'}
+            branch=${branch%$'\r'}
+            head_repo=${head_repo%$'\r'}
+            pr_merged_at=${pr_merged_at%$'\r'}
+            _body_sep=${_body_sep%$'\r'}
+            if [ "$_body_sep" != "---BODY---" ]; then
+              echo "Unexpected PR metadata format for #$PR" >&2
+              exit 1
+            fi
+          }
+
+          read_pr
+
+          if [ "$head_repo" != "$REPO" ]; then
+            echo "Ignoring cross-repository PR #$PR (live head repo: ${head_repo:-<deleted>})"
+            exit 0
+          fi
+          if [ "$base_ref" != "main" ]; then
+            echo "Ignoring PR #$PR targeting non-main branch: $base_ref"
+            exit 0
+          fi
+          parse_task_num "$branch"
+          n="$REPLY"
+          if [ -z "$n" ]; then
+            echo "Not a task branch: $branch"
+            exit 0
+          fi
+
+          issue_state=""
+          all_labels=""
+          blocked=false
+          cancelled=false
+
+          has_label() {
+            [ -n "$1" ] && [[ $'\n'"$all_labels"$'\n' == *$'\n'"$1"$'\n'* ]]
+          }
+
+          refresh_issue() {
+            local info
+            info=$(gh issue view "$n" --repo "$REPO" --json state,labels --jq '.state, (.labels[].name)')
+            info=${info//$'\r'/}
+            issue_state=${info%%$'\n'*}
+            if [[ "$info" == *$'\n'* ]]; then
+              all_labels=${info#*$'\n'}
+            else
+              all_labels=""
+            fi
+            if [ "$issue_state" != "OPEN" ] && [ "$issue_state" != "CLOSED" ]; then
+              echo "Unexpected state for #$n: '$issue_state'" >&2
+              exit 1
+            fi
+            blocked=false
+            cancelled=false
+            if has_label "status:blocked"; then blocked=true; fi
+            if has_label "status:cancelled"; then cancelled=true; fi
+          }
+
+          # Match only the PR template's "L3 实机" checkbox line. Missing,
+          # unchecked, or ambiguous (both checked and unchecked) lines stay open.
+          l3_checked() {
+            local body matches checked unchecked
+            body=${pr_body//$'\r'/}
+            matches=$(printf '%s\n' "$body" | grep -E '^[[:space:]]*[-*][[:space:]]+\[[ xX]\][[:space:]]+\**L3[[:space:]]+实机\**([[:space:]]|:|：|$)' || true)
+            if [ -z "$matches" ]; then
+              return 1
+            fi
+            unchecked=$(printf '%s\n' "$matches" | grep -Ec '^[[:space:]]*[-*][[:space:]]+\[ \]' || true)
+            checked=$(printf '%s\n' "$matches" | grep -Ec '^[[:space:]]*[-*][[:space:]]+\[[xX]\]' || true)
+            [ "$checked" -gt 0 ] && [ "$unchecked" -eq 0 ]
+          }
+
+          set_status() {
+            local target="status:$1"
+            local has_target=false lbl
+            local args=()
+            while IFS= read -r lbl; do
+              [[ "$lbl" == status:* ]] || continue
+              if [ "$lbl" = "$target" ]; then
+                has_target=true
+              else
+                args+=(--remove-label "$lbl")
+              fi
+            done <<< "$all_labels"
+            if [ "$has_target" = false ]; then
+              args+=(--add-label "$target")
+            fi
+            if [ "${#args[@]}" -gt 0 ]; then
+              gh issue edit "$n" --repo "$REPO" "${args[@]}"
+            fi
+          }
+
+          notify_blocked_or_cancelled() {
+            local st="blocked"
+            if [ "$cancelled" = true ]; then st="cancelled"; fi
+            gh issue comment "$n" --repo "$REPO" --body "**Merged** via #$PR, but #$n is \`status:$st\`, so this workflow did not change its status or close it. Coordinator: please check."
+            echo "#$n is status:$st; notified coordinator without closing"
+          }
+
+          # Non-merge events: opened, reopened, ready_for_review, converted_to_draft.
+          # Ignore stale events if the PR is no longer open. Use live pr_draft.
+          if [ "$ACTION" != "closed" ]; then
+            if [ "$pr_state" != "open" ]; then
+              echo "PR #$PR is now $pr_state (not open); ignoring stale $ACTION event for #$n"
+              exit 0
+            fi
+            case "$ACTION" in
+              opened|reopened|ready_for_review|converted_to_draft) ;;
+              *) echo "Nothing to change for $ACTION"; exit 0 ;;
+            esac
+            if [ "$pr_draft" = "true" ]; then
+              status=in-progress
+            else
+              status=review
+            fi
+            refresh_issue
+            if [ "$issue_state" = "CLOSED" ]; then
+              echo "Issue #$n is already closed; ignoring $ACTION from PR #$PR"
+              exit 0
+            fi
+            if [ "$blocked" = true ] || [ "$cancelled" = true ] || has_label "status:done" || has_label "status:cleanup"; then
+              echo "Issue #$n has protected status; ignoring $ACTION from PR #$PR"
+              exit 0
+            fi
+            # Re-read the issue right before writing to avoid racing with close or merge.
+            refresh_issue
+            if [ "$issue_state" = "CLOSED" ]; then
+              echo "Issue #$n closed before write; ignoring $ACTION from PR #$PR"
+              exit 0
+            fi
+            if [ "$blocked" = true ] || [ "$cancelled" = true ] || has_label "status:done" || has_label "status:cleanup"; then
+              echo "Issue #$n changed to protected status before write; ignoring $ACTION from PR #$PR"
+              exit 0
+            fi
+            if has_label "status:merged"; then
+              read_pr
+              if [ "$pr_state" != "open" ]; then
+                echo "PR #$PR is now $pr_state while #$n is status:merged; ignoring stale $ACTION event"
+                exit 0
+              fi
+              if [ "$pr_draft" = "true" ]; then
+                status=in-progress
+              else
+                status=review
+              fi
+            fi
+            set_status "$status"
+            echo "#$n -> status:$status"
+            exit 0
+          fi
+
+          # Close event: only act if the PR is actually merged.
+          if [ "$pr_merged" != "true" ]; then
+            echo "PR #$PR is not merged (state=$pr_state, merged=$pr_merged); leaving #$n unchanged"
+            exit 0
+          fi
+          if [ -z "$pr_merged_at" ]; then
+            echo "PR #$PR is merged but merged_at is empty" >&2
+            exit 1
+          fi
+
+          # Paginate through all PRs so nothing is truncated past 200 items.
+          # Fail the job (and do not close) if the query fails.
+          all_prs=$(gh api --paginate "repos/$REPO/pulls?state=all&per_page=100" --jq '.[] | "\(.number)|\(.state // "")|\(.base.ref // "")|\(.head.ref // "")|\(.head.repo.full_name // "")|\(.merged_at // "")"')
+          other_open=""
+          newer_merged=""
+          same_second_merged=""
+          while IFS='|' read -r other_num other_state other_base other_branch other_head_repo other_merged_at; do
+            [ -z "$other_num" ] && continue
+            other_merged_at=${other_merged_at%$'\r'}
+            if [ "$other_head_repo" != "$REPO" ]; then
+              continue
+            fi
+            if [ "$other_num" = "$PR" ]; then
+              continue
+            fi
+            parse_task_num "$other_branch"
+            if [ "$REPLY" != "$n" ]; then
+              continue
+            fi
+            if [ "$other_state" = "open" ]; then
+              other_open="${other_open:+$other_open, }#$other_num"
+            fi
+            if [ "$other_base" = "main" ] && [ -n "$other_merged_at" ]; then
+              if [[ "$other_merged_at" > "$pr_merged_at" ]]; then
+                newer_merged="#$other_num ($other_merged_at)"
+              elif [ "$other_merged_at" = "$pr_merged_at" ]; then
+                same_second_merged="${same_second_merged:+$same_second_merged, }#$other_num"
+              fi
+            fi
+          done <<< "$all_prs"
+
+          if [ -n "$newer_merged" ]; then
+            echo "PR #$PR ($pr_merged_at) is superseded by newer merged PR $newer_merged for #$n; ignoring"
+            exit 0
+          fi
+
+          refresh_issue
+          if [ "$blocked" = true ] || [ "$cancelled" = true ]; then
+            notify_blocked_or_cancelled
+            exit 0
+          fi
+
+          if [ "$issue_state" = "CLOSED" ]; then
+            if has_label "status:done"; then
+              echo "Issue #$n is already closed with status:done; duplicate merge event for PR #$PR ignored"
+            else
+              echo "Issue #$n is already closed; leaving its labels unchanged for PR #$PR"
+            fi
+            exit 0
+          fi
+
+          if [ -z "$same_second_merged" ] && [ -n "$other_open" ] && ! has_label "keep-open" && ! (has_label "needs-real-machine" && ! l3_checked); then
+            gh issue comment "$n" --repo "$REPO" --body "**Merged** via #$PR. Kept open because other PR(s) for #$n are still open: $other_open."
+            echo "#$n kept open (other open PRs: $other_open)"
+            exit 0
+          fi
+
+          # Re-read the issue right before writing so a concurrent close or
+          # status change is never overwritten.
+          refresh_issue
+          if [ "$blocked" = true ] || [ "$cancelled" = true ]; then
+            notify_blocked_or_cancelled
+            exit 0
+          fi
+          if [ "$issue_state" = "CLOSED" ]; then
+            echo "Issue #$n closed before write; skipping label edit and close for PR #$PR"
+            exit 0
+          fi
+
+          if [ -n "$same_second_merged" ]; then
+            set_status "merged"
+            gh issue comment "$n" --repo "$REPO" --body "**Merged** via #$PR, but another PR for #$n merged in the same second ($pr_merged_at): $same_second_merged. Marked \`status:merged\` and kept open; coordinator: please check."
+            echo "#$n -> status:merged (same-second merge with $same_second_merged)"
+            exit 0
+          fi
+
+          keep_open=false
+          needs_l3=false
+          if has_label "keep-open"; then keep_open=true; fi
+          if has_label "needs-real-machine" && ! l3_checked; then needs_l3=true; fi
+
+          if [ "$keep_open" = true ] || [ "$needs_l3" = true ]; then
+            set_status "merged"
+            if [ "$keep_open" = true ] && [ "$needs_l3" = true ]; then
+              gh issue comment "$n" --repo "$REPO" --body "**Merged** via #$PR. Marked \`status:merged\` and kept open because of \`keep-open\` and \`needs-real-machine\` (等待实机验收，PR 正文 L3 实机未勾选或存在歧义)."
+              echo "#$n -> status:merged (keep-open, needs-real-machine)"
+            elif [ "$keep_open" = true ]; then
+              gh issue comment "$n" --repo "$REPO" --body "**Merged** via #$PR. Marked \`status:merged\` and kept open because of \`keep-open\`. Remove \`keep-open\` before merging the final PR so this issue closes automatically."
+              echo "#$n -> status:merged (keep-open)"
+            else
+              gh issue comment "$n" --repo "$REPO" --body "**Merged** via #$PR. Marked \`status:merged\` and kept open：等待实机验收（Issue 带 \`needs-real-machine\`，PR 正文 L3 实机缺失、未勾选或存在歧义）。验收完成后，由协调者改为 \`status:done\` 并关闭。"
+              echo "#$n -> status:merged (needs-real-machine: waiting for L3)"
+            fi
+            exit 0
+          fi
+
+          if [ -n "$other_open" ]; then
+            gh issue comment "$n" --repo "$REPO" --body "**Merged** via #$PR. Kept open because other PR(s) for #$n are still open: $other_open."
+            echo "#$n kept open (other open PRs: $other_open)"
+            exit 0
+          fi
+
+          # Final merge: mark status:done, close the issue, then record the merge.
+          # If closing fails, the job exits non-zero so re-running finishes it cleanly.
+          set_status "done"
+          gh issue close "$n" --repo "$REPO" --reason completed
+          gh issue comment "$n" --repo "$REPO" --body "**Merged** via #$PR. Marked \`status:done\` and closed automatically. Local worktree cleanup runs separately on the task's machine: \`go run ./tools/devflow cleanup $n -apply\`."
+          echo "#$n -> status:done (closed)"

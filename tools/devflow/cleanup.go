@@ -188,9 +188,6 @@ func cleanupOne(main, wd string, n int, apply bool) (bool, error) {
 	if !apply {
 		return true, nil
 	}
-	if err := setStatus(main, is, "cleanup"); err != nil {
-		return false, err
-	}
 	var steps [][]string
 	if w != nil {
 		if w.Locked {
@@ -221,28 +218,15 @@ func cleanupOne(main, wd string, n int, apply bool) (bool, error) {
 			return false, err
 		}
 	}
-	final, reason := "done", "completed"
-	if f.Cancelled {
-		final, reason = "cancelled", "not planned"
-	}
-	if err := setStatus(main, &Issue{Number: n, Labels: []struct {
-		Name string `json:"name"`
-	}{{Name: "status:cleanup"}}}, final); err != nil {
-		return false, err
-	}
 	removed := fmt.Sprintf("branch `%s` (no worktree on this machine)", branch)
 	if w != nil {
 		removed = fmt.Sprintf("worktree `%s` and branch `%s`", worktreeRef(branch, w.Path, worktreesRoot(main)), branch)
 	}
 	body := fmt.Sprintf("**Cleanup** (%s) on `%s`: PR #%d %s; removed %s.", now(), machineID(main), pr.Number, strings.ToLower(pr.State), removed)
 	if err := comment(main, n, body); err != nil {
-		return false, err
+		// Commenting is best-effort: the local cleanup itself already succeeded.
+		fmt.Fprintf(os.Stderr, "  warning: cleanup succeeded, but posting comment on #%d failed: %v\n", n, err)
 	}
-	if is.State == "OPEN" {
-		if _, err := gh(main, "issue", "close", strconv.Itoa(n), "--reason", reason); err != nil {
-			return false, err
-		}
-	}
-	fmt.Printf("  #%d is now status:%s and closed.\n", n, final)
+	fmt.Printf("  #%d cleaned up locally (Issue #%d left %s/%s).\n", n, n, strings.ToLower(is.State), orDash(is.labelWith("status")))
 	return true, nil
 }
