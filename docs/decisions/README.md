@@ -17,6 +17,7 @@
 | [0010](0010-upgrade-mygo-beta13.md) | MyGo 与 CLI 升级并锁定到 v1.0.0-beta.13（修订 0001、0008） | 已采纳（项目负责人，2026-12-14） |
 | [0011](0011-upgrade-mygo-beta14.md) | MyGo 与 CLI 升级并锁定到 v1.0.0-beta.14（修订 0001、0010） | 已采纳（项目负责人，2026-12-18） |
 | [0012](0012-upgrade-mygo-beta15.md) | MyGo 与 CLI 升级并锁定到 v1.0.0-beta.15（修订 0001、0011） | 已采纳（项目负责人，2026-12-24） |
+| [0013](0013-auto-update-mygo-updater.md) | 自动更新用 MyGo 自带的更新器，更新包用 Ed25519 签名，从 GitHub 最新 Release 获取 | 提议（待项目负责人批准合并） |
 
 ## 模板
 

@@ -51,6 +51,11 @@ func main() {
 
 	m := gui.NewModel(api)
 	m.SetDefaultGameRoot(gameRoot)
+	updates := newSelfUpdater(api, filepath.Dir(gameRoot)) // gameRoot is in the data directory
+	m.SetUpdater(updates)
+	// Nothing may touch the installed files after this returns: the process
+	// may live on for a game, or end at once.
+	mygo.App.OnQuit(updates.stop)
 	mygo.App.WhenReady(func() {
 		var win *mygo.Window
 		win = mygo.NewWindow(mygo.WindowOptions{
@@ -75,6 +80,7 @@ func main() {
 		go gui.Pump(ctx, sub, win.Update, m.Apply)
 		watchMainThread(ctx)
 		m.RefreshAsync(ctx, win.Update)
+		m.StartUpdates(win.Update)
 		win.OnClosed(func() {
 			cancel()
 		})

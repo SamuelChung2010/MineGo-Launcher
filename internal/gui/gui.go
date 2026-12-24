@@ -187,6 +187,9 @@ type Model struct {
 	// defaultGameRoot fills an empty GameRoot when the settings load
 	// (SetDefaultGameRoot). Set before loading; read on the main thread.
 	defaultGameRoot string
+	// updater is SetUpdater's; nil never updates.
+	updater Updater
+	update  updateState
 	// versionsTimeout bounds one Versions call, so a hung network shows an
 	// error instead of an endless wait. Set before loading.
 	versionsTimeout time.Duration
@@ -384,6 +387,7 @@ func NewModel(api core.API) *Model {
 		contentPages:          contentPages,
 		modpackInstallEnabled: modpackInstallReady,
 		openFiles:             mygo.Dialog.Open,
+		update:                newUpdateState(),
 		iconCache:             make(map[string]*iconCacheEntry),
 		iconSem:               make(chan struct{}, 6),
 	}
@@ -1573,7 +1577,7 @@ func (m *Model) WindowView(minimize, closeWindow func()) {
 				case PageSettings:
 					pageScroll(nil, m.settingsPage)
 				case PageMore:
-					pageScroll(nil, morePage)
+					pageScroll(nil, m.morePage)
 				default:
 					m.homePage()
 				}

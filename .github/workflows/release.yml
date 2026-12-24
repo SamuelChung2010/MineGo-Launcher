@@ -1,12 +1,20 @@
 # MineGo Alpha packaging workflow (Issue #12).
 #
-# Triggered manually via workflow_dispatch only. Builds the Windows x64
+# Triggered manually via workflow_dispatch only, on the main branch. The macOS
+# job runs release/build-macos.sh. The Windows job builds the Windows x64
 # installer with CGO_ENABLED=0 and -tags=mygo_nowebview (MineGo uses 100% MyGo
 # native UI; omitting WebView2 loader code saves ~585 KB and reduces antivirus
 # false positives, see docs/ARCHITECTURE.md §8), bundles LICENSE,
 # THIRD_PARTY_NOTICES.md and third-party module licence texts inside the
 # installer and alongside it, generates SHA256SUMS.txt, and uploads everything
 # as a workflow artifact. Does NOT create a GitHub Release or push any Git tag.
+#
+# It also signs the auto-update files (ADR 0013): the update archive, delta
+# updates from published versions and update-windows-amd64.json, which go on
+# the GitHub Release beside the installer. The signing key is the secret
+# MYGO_UPDATER_PRIVATE_KEY of the environment "release", which must allow the
+# main branch alone, with the project lead as reviewer: other branches could
+# change this workflow to read it.
 name: Release (Alpha Packaging)
 
 on:
@@ -22,7 +30,9 @@ concurrency:
 jobs:
   package-windows-amd64:
     name: Package Windows x64
+    if: github.ref == 'refs/heads/main'
     runs-on: windows-latest
+    environment: release
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -111,8 +121,12 @@ jobs:
           # MineGo uses 100% MyGo native UI; mygo_nowebview omits WebView2 loader
           # code (~585 KB smaller) and reduces antivirus false positives.
           GOFLAGS: "-tags=mygo_nowebview"
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
         run: |
           $ErrorActionPreference = 'Stop'
+          if (-not $env:MYGO_UPDATER_PRIVATE_KEY) {
+            throw "Secret MYGO_UPDATER_PRIVATE_KEY is missing from the environment 'release' (ADR 0013)"
+          }
           go tool mygo build -platform windows/amd64
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -127,7 +141,12 @@ jobs:
           $buildDir = Join-Path (Get-Location) 'build\windows-amd64'
           $installerPath = Join-Path $buildDir $installerName
 
-          foreach ($req in @(
+          # mygo build writes the update files only with "updates" in mygo.json.
+          $updateFiles = @(
+            (Join-Path $buildDir "$slug-$version-windows-amd64.tar.gz"),
+            (Join-Path $buildDir 'update-windows-amd64.json')
+          )
+          foreach ($req in $updateFiles + @(
             $installerPath,
             (Join-Path $buildDir 'LICENSE'),
             (Join-Path $buildDir 'THIRD_PARTY_NOTICES.md'),
@@ -145,6 +164,8 @@ jobs:
           New-Item -ItemType Directory -Path $distDir -Force | Out-Null
 
           Copy-Item -Path $installerPath -Destination (Join-Path $distDir $installerName) -Force
+          Copy-Item -Path $updateFiles -Destination $distDir -Force
+          Get-ChildItem -Path $buildDir -Filter '*.delta' -File | Copy-Item -Destination $distDir -Force
           Copy-Item -Path (Join-Path (Get-Location) 'LICENSE') -Destination (Join-Path $distDir 'LICENSE') -Force
           Copy-Item -Path (Join-Path (Get-Location) 'THIRD_PARTY_NOTICES.md') -Destination (Join-Path $distDir 'THIRD_PARTY_NOTICES.md') -Force
           Copy-Item -Path (Join-Path (Get-Location) 'resources\third-party-licenses') -Destination (Join-Path $distDir 'third-party-licenses') -Recurse -Force
@@ -182,5 +203,35 @@ jobs:
         with:
           name: minego-launcher-windows-amd64
           path: dist/windows-amd64
+          if-no-files-found: error
+          retention-days: 30
+
+  package-macos-arm64:
+    name: Package macOS arm64
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-15 # Apple Silicon
+    environment: release
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      # Before the signing key is in the environment.
+      - name: Download Go modules
+        run: go mod download
+
+      - name: Build the disk image and the update files
+        env:
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+        run: bash release/build-macos.sh
+
+      - name: Upload macOS arm64 artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: minego-launcher-macos-arm64
+          path: dist/macos-arm64
           if-no-files-found: error
           retention-days: 30

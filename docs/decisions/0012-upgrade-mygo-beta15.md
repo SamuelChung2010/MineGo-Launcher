@@ -28,7 +28,7 @@
   没有不兼容；`mygo` 移除了 `Protocol`、`ProtocolModule`、`FileServer` 和 `UpdaterModule.SetHTTPClient`；`ui` 移除了 `Element.Access`、
   `Tester.Access`，并改了 `Element.AccessChildren`、树形列表的几个方法、`NewEngineVideoPlayer` 和 `NumberInput` 的签名。
   MineGo 没有用到这些 API，Go 代码不需要适配。
-- 依赖与许可证：两个版本的 LICENSE 没有变化。MyGo 不再使用 `golang.org/x/net`，Windows 版 MineGo 也就不再链接它，已从
+- 依赖与许可证：两个版本的 LICENSE 没有变化。MyGo 的 `go.mod` 仍依赖 `golang.org/x/net`，但 MineGo 各目标的构建都不再链接它，已从
   THIRD_PARTY_NOTICES.md 移除；同时把 `golang.org/x/image` 的平台更正为全部。Windows 构建链接的第三方模块从 6 个变成 5 个，
   仍满足 `release.yml` 的下限 5。
 - 体积：`-s -w` 构建的 Windows 可执行文件从 20.87 MB 变为 21.22 MB，macOS arm64 从 18.71 MB 变为 18.86 MB。
