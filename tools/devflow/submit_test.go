@@ -241,3 +241,71 @@ func TestSubmitDraft(t *testing.T) {
 		t.Fatal(pr)
 	}
 }
+
+func TestSubmitDraftCIConcurrency(t *testing.T) {
+	data, err := os.ReadFile("../../.github/workflows/ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Both events use the same PR ref. A late draft synchronize must not
+	// cancel ready_for_review, but newer pushes to a ready PR still should.
+	for _, line := range []string{
+		"group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event.pull_request.draft }}",
+		"cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}",
+	} {
+		if !strings.Contains(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n  "+line+"\n") {
+			t.Errorf("missing CI concurrency rule: %s", line)
+		}
+	}
+}
+
+func TestSubmitDivergedRemote(t *testing.T) {
+	path := submitRepo(t)
+	const ref = "refs/heads/task/012-work"
+	// Publish a sibling of the local commit from the same base.
+	other, err := git(".", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit-tree", "HEAD^{tree}", "-p", "HEAD^", "-m", "remote change")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixtureGit(t, "push", "origin", other+":"+ref)
+	err = runSubmit([]string{"12", "-changes", "local", "-verification", "offline"})
+	if err == nil || !strings.Contains(err.Error(), "push failed") {
+		t.Fatalf("expected push refusal, got %v", err)
+	}
+	remote, err := git(".", "ls-remote", "origin", ref)
+	if err != nil || remote != other+"\t"+ref {
+		t.Fatalf("unexpected remote %q: %v", remote, err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("unexpected PR after rejected push: %v", err)
+	}
+}
+
+func TestSubmitL3Checkbox(t *testing.T) {
+	s := submission{root: "../..", n: 12, agent: "codex", machine: "m2", tree: "012-work"}
+	for _, line := range []string{"- [x] L3 实机: Windows", " * [X] **L3 实机**：通过", "- [ ] L3 实机：未执行", "- [x] **L3 实机**"} {
+		body, err := s.newBody("summary", line)
+		if err != nil || !strings.Contains(body, line) || strings.Count(body, "L3 实机") != 1 {
+			t.Fatalf("%q: %v\n%s", line, err, body)
+		}
+	}
+	body, err := s.newBody("summary", "- [x] L3 实机说明")
+	if err != nil || !strings.Contains(body, "- [ ] L3 实机：") {
+		t.Fatalf("lost template checkbox: %v\n%s", err, body)
+	}
+}
+
+func TestSubmitAuthorFileEncoding(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "input.md")
+	for _, tc := range []struct{ input, want string }{
+		{"验证", "验证"}, {"\uFEFF验证\r\n", "验证"}, {"\xff\xfeT\x00", ""}, {"\x80", ""}, {"\uFEFF", ""},
+	} {
+		if err := os.WriteFile(path, []byte(tc.input), 0600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := authorText("verification", "", path)
+		if got != tc.want || (err != nil) != (tc.want == "") {
+			t.Errorf("%q: got %q, %v", tc.input, got, err)
+		}
+	}
+}

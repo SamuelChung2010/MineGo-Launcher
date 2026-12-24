@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 type submission struct {
@@ -90,7 +91,10 @@ func authorText(name, value, file string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("read %s: %w", name, err)
 		}
-		value = string(data)
+		if !utf8.Valid(data) {
+			return "", fmt.Errorf("-%s-file must be UTF-8; save the file as UTF-8 and retry", name)
+		}
+		value = strings.TrimPrefix(string(data), "\uFEFF")
 	}
 	if strings.TrimSpace(value) == "" {
 		return "", fmt.Errorf("provide -%s or -%s-file (report unexecuted checks and why)", name, name)
@@ -142,8 +146,9 @@ func (s submission) newBody(changes, verification string) (string, error) {
 	if !ok || !found {
 		return "", errors.New("unexpected PR template sections")
 	}
-	// Keep the template checkboxes unchecked unless the author supplies a checklist.
-	if regexp.MustCompile(`(?m)^- \[[ xX]\] L3 实机：`).MatchString(verification) {
+	// Match task-status.yml's L3 checkbox one line at a time. Appending a
+	// second L3 checkbox would make the real-machine result ambiguous.
+	if regexp.MustCompile(`(?m)^[[:blank:]]*[-*][[:blank:]]+\[[ xX]\][[:blank:]]+\**L3[[:blank:]]+实机\**([[:space:]]|:|：|$)`).MatchString(verification) {
 		_, review, ok := strings.Cut(checks, "## 审查记录")
 		if !ok {
 			return "", errors.New("missing review section")
