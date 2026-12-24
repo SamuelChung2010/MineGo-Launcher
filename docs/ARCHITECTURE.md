@@ -12,7 +12,7 @@
 | MineGo Core 独立于 UI 框架 | D5 | `core/...` 不导入 MyGo，CI 用 `devflow archcheck` 检查 |
 | UI 不承担安装、启动等业务 | Phase 0 要求 | GUI 只调用 `core.API`、渲染事件 |
 | 后台下载不得阻塞 MyGo 主线程 | D3、D4 | 事件总线后台聚合 + 订阅端 10 Hz 批量投递 + 每批一次 `Post` |
-| MyGo 锁定 v1.0.0-beta.14、原生 UI | D1–D3、D7；ADR 0011 | `go.mod` 精确锁定并把 CLI 作为 tool；只用该版本 API |
+| MyGo 锁定 v1.0.0-beta.15、原生 UI | D1–D3、D7；ADR 0012 | `go.mod` 精确锁定并把 CLI 作为 tool；只用该版本 API |
 | 可 Mock、可单元/集成/实机测试 | Phase 0 要求、审计 §10.8 | 依赖全部注入；平台作为参数；纯函数与副作用分离 |
 | Windows/macOS/Linux 适配 | 产品定位 | `platform.Platform` 参数化 + `_windows.go` 等构建标签文件 |
 | 首发 2026-12-13（2026-12-11 扩大范围后由 12-11 改期，见 ROADMAP） | Phase 0 要求 | 不为未确定的需求建抽象；接口只覆盖 Alpha 需要的边界 |

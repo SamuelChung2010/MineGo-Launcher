@@ -94,19 +94,18 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## 2. Go modules linked into the MineGo app
 
 Checked with `go list -deps ./cmd/minego` for every desktop target on
-2026-12-09 (versions from `go.mod`). Binary releases must ship these licence
+2026-12-24 (versions from `go.mod`). Binary releases must ship these licence
 texts; the release task (docs/ROADMAP.md #12) bundles them from the module
 cache.
 
 | Module | Version | Licence | Linked on |
 |---|---|---|---|
 | Go standard library and runtime | go1.27.4 | BSD-3-Clause (The Go Authors) | all |
-| github.com/egoist/mygo | v1.0.0-beta.14 | MIT | all |
+| github.com/egoist/mygo | v1.0.0-beta.15 | MIT | all |
 | github.com/ebitengine/purego | v0.11.1 | Apache-2.0 | all |
 | github.com/go-text/typesetting | v0.3.5 | Unlicense or BSD-3-Clause | all |
 | golang.org/x/text | v0.43.0 | BSD-3-Clause | all |
-| golang.org/x/net | v0.59.0 | BSD-3-Clause | Windows |
-| golang.org/x/image | v0.46.0 | BSD-3-Clause | Linux |
+| golang.org/x/image | v0.46.0 | BSD-3-Clause | all |
 
 The other modules in `go.mod` are dependencies of the MyGo command-line tool
 (`tool github.com/egoist/mygo/cmd/mygo`): they build and package the app on a
