@@ -38,6 +38,7 @@ Task lifecycle (task owner):
   start <issue> [-slug S] [-agent A] [-machine M] [-adopt PATH] [-resume]
                               create (or adopt) the task branch and worktree, claim it
   handoff <issue> [-note TEXT]  stop writing: checks clean+pushed, removes the worktree
+  cleanup -auto               local pilot (report only by default)
   cleanup [<issue>...] [-apply] after merge: remove worktree and branches safely
 
 Checks (CI and local):
