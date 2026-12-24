@@ -4,7 +4,7 @@
 > NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.
 
 轻量、跨平台、开源的 Minecraft Java 版启动器，体验向 PCL 看齐。Go + [MyGo](https://github.com/egoist/mygo)
-v1.0.0-beta.14 原生 UI，Core（`core/...`）独立于界面框架。
+v1.0.0-beta.15 原生 UI，Core（`core/...`）独立于界面框架。
 
 **当前源码版本：v0.3.0**（说明见 [docs/releases/v0.3.0.md](docs/releases/v0.3.0.md)）。可下载的安装包（Windows x64、macOS Apple Silicon）以 [GitHub Releases](https://github.com/SamuelChung2010/MineGo-Launcher/releases) 上标为 Latest 的版本为准。早先的 v0.1.0-alpha.1 因离线账户无需验证正版，安装包已于 2026-12-16 撤下（见 [#91](https://github.com/SamuelChung2010/MineGo-Launcher/issues/91)）。
 

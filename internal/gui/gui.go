@@ -1,5 +1,5 @@
 // Package gui is MineGo's interface, drawn with MyGo's native UI
-// (github.com/egoist/mygo/ui, locked at v1.0.0-beta.14; ADRs 0001 and 0011).
+// (github.com/egoist/mygo/ui, locked at v1.0.0-beta.15; ADRs 0001 and 0012).
 //
 // The GUI owns no game logic: it shows Core's state and sends Core
 // commands (core.API). Core's events reach it through Pump, which moves each
