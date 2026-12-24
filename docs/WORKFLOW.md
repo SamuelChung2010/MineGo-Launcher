@@ -6,7 +6,7 @@
 ## 0. 总览
 
 ```
-Backlog ──ready──▶ Ready ──assign──▶ Assigned ──start──▶ In Progress ──PR ready──▶ Review ──squash merge──▶ Merged ──cleanup──▶ Done
+Backlog ──可选 ready──▶ Ready ──assign──▶ Assigned ──start──▶ In Progress ──PR ready──▶ Review ──squash merge──▶ Merged ──cleanup──▶ Done
    ▲                                    │                   │    ▲                      │                                  (Cleanup 是 cleanup 运行中的短暂状态)
    └──────── 依赖未满足 ◀── Blocked ◀────┴───────────────────┘    └── 退回 draft ─────────┘
             Paused（handoff 后，等重新指派） · Cancelled（不做了：关闭 PR，cleanup 回收）
@@ -15,10 +15,10 @@ Backlog ──ready──▶ Ready ──assign──▶ Assigned ──start─
 | 迁移 | 谁 | 怎么做 | 检查 |
 |---|---|---|---|
 | → Backlog | 协调者 | 用“开发任务”表单或 `gh issue create` 建 Issue（自动带 `status:backlog`） | 表单必填项 |
-| Backlog → Ready | 协调者 | `devflow ready <n>` | 正文“前置依赖”中的 Issue 都已 Merged/Done |
-| Ready → Assigned | 协调者 | `devflow assign <n> -agent codex -machine m2` | 该机器持有的 Assigned+In Progress 任务 < 2 |
+| Backlog 或已解除阻塞的 Blocked → Ready | 协调者 | `devflow ready <n>` | 正文“前置依赖”中的 Issue 都已 Merged/Cleanup/Done |
+| Backlog 或 Ready → Assigned | 协调者 | `devflow assign <n> -agent codex -machine m2` | 依赖已完成，且该机器持有的 Assigned+In Progress 任务 < 2 |
 | Assigned → Assigned（改派未开工的任务） | 协调者 | 同上，换 `-agent`/`-machine` | origin 上没有同号任务分支；已开工的走 handoff |
-| Assigned → In Progress | 任务负责人 | `devflow start <n> -slug <slug>`（或 `-adopt <路径>`） | 标签指派给自己；origin 上没有同号分支；本机没有同号工作树 |
+| Assigned → In Progress | 任务负责人 | `devflow start <n>`（或 `-adopt <路径>`） | 标签指派给自己；origin 上没有同号分支；本机没有同号工作树 |
 | In Progress → Review | 自动 | `gh pr ready`（Task status 工作流改标签） | CI 必须通过才能合并 |
 | Review → In Progress | 自动 | `gh pr ready --undo` 退回草稿 | — |
 | Review → Merged | 集成负责人 | GitHub 上 Squash Merge（工作流自动改 `status:merged` 并留言） | CI 绿、审查记录、无冲突 |
@@ -61,7 +61,7 @@ go run ./tools/devflow doctor -set-machine m2  # 记录机器 ID（本地文件 
 
 派单前看：
 
-1. **依赖**：只派 Ready 的任务（`devflow ready` 会检查）。
+1. **依赖**：Backlog 可直接派单。`assign` 和 `ready` 都检查前置依赖，只接受 merged、cleanup、done。已关闭但状态不符或已取消的依赖会列出编号，请逐项核实。Blocked 须先确认阻塞已解除，再执行 `devflow ready <n>`。
 2. **文件冲突**：同时进行的任务，“允许修改的文件范围”不能重叠；共享契约的改动单独成任务先合并。
 3. **机器**：在线吗（协调者在项目里能看到设备）、OS/CPU（[MACHINES.md](MACHINES.md)）、正在跑几个任务（默认上限 2，`assign` 检查）、
    需要真实 GUI 或 Minecraft 的任务（标签 `needs-real-machine`）只派给能跑的机器。
@@ -69,16 +69,17 @@ go run ./tools/devflow doctor -set-machine m2  # 记录机器 ID（本地文件 
 5. 不为凑并行数派发有依赖或冲突的任务。
 
 ```powershell
-go run ./tools/devflow ready 12
 go run ./tools/devflow assign 12 -agent codex -machine m2
 ```
+
+在已登录 gh 且配置好 origin 的云端仓库也可运行上述命令。若标签已写入但评论失败，重跑相同命令可补发开工说明。
 
 ## 4. 开发（任务负责人）
 
 ```powershell
 cd "MineGo Launcher"                                  # 主 clone
-go run ./tools/devflow start 12 -slug download-engine -agent codex
-cd ..\MineGo-worktrees\012-download-engine            # 只在这里写
+go run ./tools/devflow start 12                      # 已设置 MINEGO_AGENT 和机器 ID
+cd ..\MineGo-worktrees\012-work                       # 只在这里写
 # ……实现、测试……
 git add -A; git commit -m "download: single-flight per path (#12)" -m "Agent: codex" -m "Machine: m2"
 git push
@@ -87,9 +88,10 @@ gh pr create --draft --title "#12: download engine" --body-file .github/pull_req
 gh pr ready                                           # 完成：按模板填写验证级别与未验证项
 ```
 
+- 首次默认分支为 `task/012-work`，可加 `-slug download-engine` 自定义短名。交接后用 `start 12 -resume` 沿用原分支。
 - 开始前 devflow 已 fetch 并从最新 `origin/main` 建分支。需要 main 的新改动：`git fetch origin; git merge origin/main`。
 - 遇到需要改共享契约或范围外文件：停下，在 Issue 写明（AGENTS.md §5、§10）。
-- Agent 工具自带的工作树：`devflow start 12 -slug download-engine -adopt <工作树路径>`。
+- Agent 工具自带的工作树：`devflow start 12 -adopt <工作树路径>`。
 
 ## 5. 审查与合并
 

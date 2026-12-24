@@ -42,10 +42,10 @@ MyGo v1.0.0-beta.15 原生 UI（锁定版本，升级须项目负责人批准并
 
 - **一个任务 = 一个 Issue = 一个分支 `task/NNN-slug` = 一个工作树 = 一个写入负责人。** NNN 是 Issue 编号补零到三位。
 - 只做 `status:assigned` 且标签指派给你（`agent:` 与 `machine:` 都匹配）的任务。用
-  `go run ./tools/devflow start <issue> -slug <slug> -agent <你>` 开始：它检查指派、从最新的 `origin/main`
+  `go run ./tools/devflow start <issue>` 开始（设置好 MINEGO_AGENT 和机器 ID，首次默认短名 `work`，可用 `-slug <slug>` 指定）：它检查指派、从最新的 `origin/main`
   建分支和工作树、锁定工作树、推送分支占位、在 Issue 写开始记录。不要手工 `git worktree add`。
 - Agent 工具自己建了隔离工作树（Claude Code 的 `.claude/worktrees/`、Codex 的 `$CODEX_HOME/worktrees`）时，
-  用 `devflow start <issue> -slug <slug> -adopt <路径>` 登记并复用它，不要再建第二个。
+  用 `devflow start <issue> -adopt <路径>` 登记并复用它，不要再建第二个。
 - 别的 Agent 可以审查、提建议（在 PR 或 Issue 评论），**不得写入**你的任务分支或工作树。
 - 两台机器各自维护独立 clone，只通过 GitHub 同步。不要复制、共享或同步正在使用的工作树或 `.git` 目录。
 - 主 clone 永远停在 `main`，只用于 fetch、运行 devflow、开新工作树。不在 `main` 上提交。
