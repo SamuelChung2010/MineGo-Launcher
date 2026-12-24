@@ -24,7 +24,8 @@ permissions:
 
 # A newer push to a pull request supersedes the older run; main finishes every run.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # A late draft synchronize must not cancel the ready_for_review checks.
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event.pull_request.draft }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
