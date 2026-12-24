@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -74,25 +75,77 @@ func (i *Issue) labelWith(prefix string) string {
 	return ""
 }
 
+const repoAPI = "repos/{owner}/{repo}/"
+
+type restIssue struct {
+	Issue
+	HTMLURL     string          `json:"html_url"`
+	Updated     string          `json:"updated_at"`
+	PullRequest json.RawMessage `json:"pull_request"`
+}
+
+func (r restIssue) issue() Issue {
+	i := r.Issue
+	i.State = strings.ToUpper(i.State)
+	i.URL, i.UpdatedAt = r.HTMLURL, r.Updated
+	return i
+}
+
 func viewIssue(dir string, n int) (*Issue, error) {
-	out, err := gh(dir, "issue", "view", strconv.Itoa(n), "--json", "number,title,state,body,url,labels,updatedAt")
+	out, err := gh(dir, "api", repoAPI+"issues/"+strconv.Itoa(n))
 	if err != nil {
 		return nil, err
 	}
-	var i Issue
-	if err := json.Unmarshal([]byte(out), &i); err != nil {
+	var r restIssue
+	if err := json.Unmarshal([]byte(out), &r); err != nil {
 		return nil, fmt.Errorf("issue #%d: %w", n, err)
 	}
+	if len(r.PullRequest) > 0 || r.Number != n {
+		return nil, fmt.Errorf("#%d is not an issue", n)
+	}
+	i := r.issue()
 	return &i, nil
 }
 
+func apiList[T any](dir, path string) ([]T, error) {
+	out, err := gh(dir, "api", repoAPI+path, "--paginate", "--slurp")
+	if err != nil {
+		return nil, err
+	}
+	var pages [][]T
+	if err := json.Unmarshal([]byte(out), &pages); err != nil {
+		return nil, fmt.Errorf("list %s: %w", path, err)
+	}
+	return slices.Concat(pages...), nil
+}
+
 func listIssues(dir string, args ...string) ([]Issue, error) {
-	out, err := gh(dir, append([]string{"issue", "list", "--limit", "200", "--json", "number,title,state,url,labels,updatedAt"}, args...)...)
+	q := url.Values{"per_page": {"100"}}
+	for len(args) > 0 {
+		if len(args) < 2 {
+			return nil, fmt.Errorf("missing value for %s", args[0])
+		}
+		switch args[0] {
+		case "--state":
+			q.Set("state", args[1])
+		case "--label":
+			q.Add("labels", args[1])
+		default:
+			return nil, fmt.Errorf("unsupported issue filter %s", args[0])
+		}
+		args = args[2:]
+	}
+	rows, err := apiList[restIssue](dir, "issues?"+q.Encode())
 	if err != nil {
 		return nil, err
 	}
 	var list []Issue
-	return list, json.Unmarshal([]byte(out), &list)
+	for _, r := range rows {
+		if len(r.PullRequest) == 0 {
+			list = append(list, r.issue())
+		}
+	}
+	return list, nil
 }
 
 // PR is the part of a pull request devflow reads.
@@ -108,46 +161,76 @@ type PR struct {
 	UpdatedAt   string `json:"updatedAt"`
 }
 
+func listPRs(dir, query string) ([]PR, error) {
+	rows, err := apiList[struct {
+		PR
+		HTMLURL string                    `json:"html_url"`
+		Updated string                    `json:"updated_at"`
+		Merged  string                    `json:"merged_at"`
+		Draft   bool                      `json:"draft"`
+		Head    struct{ Ref, SHA string } `json:"head"`
+	}](dir, "pulls?"+query+"&per_page=100")
+	if err != nil {
+		return nil, err
+	}
+	var list []PR
+	for _, r := range rows {
+		p := r.PR
+		p.URL, p.UpdatedAt, p.MergedAt, p.IsDraft = r.HTMLURL, r.Updated, r.Merged, r.Draft
+		p.HeadRefName, p.HeadRefOid = r.Head.Ref, r.Head.SHA
+		p.State = strings.ToUpper(p.State)
+		if p.MergedAt != "" {
+			p.State = "MERGED"
+		}
+		list = append(list, p)
+	}
+	return list, nil
+}
+
 // prsForBranch returns the pull requests whose head is branch, newest first.
 func prsForBranch(dir, branch string) ([]PR, error) {
-	out, err := gh(dir, "pr", "list", "--state", "all", "--head", branch, "--limit", "20",
-		"--json", "number,title,state,isDraft,headRefName,headRefOid,mergedAt,url,updatedAt")
-	if err != nil {
-		return nil, err
-	}
-	var list []PR
-	return list, json.Unmarshal([]byte(out), &list)
+	return listPRs(dir, "state=all&head={owner}:"+url.QueryEscape(branch))
 }
 
-func listOpenPRs(dir string) ([]PR, error) {
-	out, err := gh(dir, "pr", "list", "--state", "open", "--limit", "200",
-		"--json", "number,title,state,isDraft,headRefName,headRefOid,mergedAt,url,updatedAt")
-	if err != nil {
-		return nil, err
-	}
-	var list []PR
-	return list, json.Unmarshal([]byte(out), &list)
-}
+func listOpenPRs(dir string) ([]PR, error) { return listPRs(dir, "state=open") }
 
-// setStatus replaces the issue's status:* label (and adds others).
+// setStatus replaces all affected label families in a single PUT.
 func setStatus(dir string, i *Issue, status string, add ...string) error {
-	args := []string{"issue", "edit", strconv.Itoa(i.Number), "--add-label", strings.Join(append([]string{"status:" + status}, add...), ",")}
-	var remove []string
-	for _, n := range i.labelNames() {
-		if strings.HasPrefix(n, "status:") && n != "status:"+status {
-			remove = append(remove, n)
+	// Cleanup may pass only the previous status. Refresh the snapshot and
+	// refuse to overwrite a concurrent change of status or owner.
+	current, err := viewIssue(dir, i.Number)
+	if err != nil {
+		return err
+	}
+	if current.labelWith("status") != i.labelWith("status") || (i.State != "" && (current.State != i.State || current.labelWith("agent") != i.labelWith("agent") || current.labelWith("machine") != i.labelWith("machine"))) {
+		return fmt.Errorf("#%d changed; check its assignment and retry", i.Number)
+	}
+	labels := append([]string{"status:" + status}, add...)
+	replace := map[string]bool{}
+	for _, l := range labels {
+		prefix, _, _ := strings.Cut(l, ":")
+		replace[prefix] = true
+	}
+	for _, l := range current.labelNames() {
+		prefix, _, ok := strings.Cut(l, ":")
+		if !ok || !replace[prefix] {
+			labels = append(labels, l)
 		}
 	}
-	if len(remove) > 0 {
-		args = append(args, "--remove-label", strings.Join(remove, ","))
+	args := []string{"api", repoAPI + "issues/" + strconv.Itoa(i.Number) + "/labels", "--method", "PUT"}
+	for _, l := range labels {
+		args = append(args, "-f", "labels[]="+l)
 	}
-	_, err := gh(dir, args...)
+	_, err = gh(dir, args...)
 	return err
 }
 
 func comment(dir string, n int, body string) error {
-	_, err := gh(dir, "issue", "comment", strconv.Itoa(n), "--body", body)
-	return err
+	_, err := gh(dir, "api", repoAPI+"issues/"+strconv.Itoa(n)+"/comments", "--method", "POST", "-f", "body="+body)
+	if err != nil {
+		return fmt.Errorf("#%d labels updated but comment failed: %w", n, err)
+	}
+	return nil
 }
 
 var (
@@ -185,6 +268,5 @@ func dependencies(body string) []int {
 // depDone reports whether a dependency counts as satisfied: its work is on
 // main (merged, cleanup pending, or done).
 func depDone(i *Issue) bool {
-	return i.has("status:merged") || i.has("status:cleanup") || i.has("status:done") ||
-		(i.State == "CLOSED" && !i.has("status:cancelled"))
+	return !i.has("status:cancelled") && (i.has("status:merged") || i.has("status:cleanup") || i.has("status:done"))
 }
