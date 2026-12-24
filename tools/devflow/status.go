@@ -108,13 +108,11 @@ func runStatus(args []string) error {
 			state = append(state, branchState(main, w.Branch, *days, &bp)...)
 			if i := issue(n); i != nil {
 				state = append(state, "issue:"+strings.ToLower(i.State)+"/"+orDash(i.labelWith("status")))
-				ip, merged := issueProblems(main, i, w.Branch, true)
-				if merged && (slices.ContainsFunc(ip, isDeliveredProblem) || slices.ContainsFunc(ip, isWaitingFollowUpProblem)) {
-					bp = filterMergedBranchNoise(bp)
-				}
-				problems = append(problems, ip...)
+				combined, _ := localBranchProblems(main, i, w.Branch, bp)
+				problems = append(problems, combined...)
+			} else {
+				problems = append(problems, bp...)
 			}
-			problems = append(problems, bp...)
 		}
 		if w.Locked {
 			state = append(state, "locked")
@@ -142,15 +140,15 @@ func runStatus(args []string) error {
 		if n, _, ok := parseTaskBranch(b); ok {
 			if i := issue(n); i != nil {
 				st = append(st, "issue:"+strings.ToLower(i.State)+"/"+orDash(i.labelWith("status")))
-				ip, merged := issueProblems(main, i, b, true)
-				delivered = slices.ContainsFunc(ip, isDeliveredProblem)
-				if merged && (delivered || slices.ContainsFunc(ip, isWaitingFollowUpProblem)) {
-					bp = filterMergedBranchNoise(bp)
-				}
-				problems = append(problems, ip...)
+				var combined []problem
+				combined, delivered = localBranchProblems(main, i, b, bp)
+				problems = append(problems, combined...)
+			} else {
+				problems = append(problems, bp...)
 			}
+		} else {
+			problems = append(problems, bp...)
 		}
-		problems = append(problems, bp...)
 		if !delivered {
 			problems = append(problems, problem{"branch without worktree", b, "resume it in a worktree (devflow start -resume) or clean it up (devflow cleanup)"})
 		}
@@ -167,7 +165,7 @@ func runStatus(args []string) error {
 			problems = append(problems, problem{"stray remote branch", "origin/" + b, "rename to task/NNN-slug or delete after checking with its owner"})
 		} else if i := issue(n); i != nil {
 			st = "issue:" + strings.ToLower(i.State) + "/" + orDash(i.labelWith("status")) + " " + orDash(i.labelWith("machine"))
-			ip, _ := issueProblems(main, i, b, false)
+			ip, _, _ := issueProblems(main, i, b, false)
 			problems = append(problems, ip...)
 		}
 		fmt.Fprintf(tw, "origin/%s\tremote only\t%s\n", b, st)
@@ -291,16 +289,67 @@ func localCommitInPR(main, branch string, pr *PR) (bool, string, error) {
 	return in, tip, nil
 }
 
-// issueProblems checks a task's issue against its branch and reports whether
-// the branch has a merged PR.
-func issueProblems(main string, i *Issue, branch string, local bool) ([]problem, bool) {
-	prs, _ := prsForBranch(main, branch)
-	var check *localPRCheck
-	if mp := mergedPR(prs); mp != nil && local {
-		in, tip, err := localCommitInPR(main, branch, mp)
-		check = &localPRCheck{Checked: true, InPR: in, Tip: tip, Err: err, PRNumber: mp.Number}
+// filterNotPushed drops "not pushed" (and optionally "stale branch") when PR
+// status cannot be queried, so status does not suggest `git push -u` for a
+// branch whose remote may already have been deleted on merge.
+func filterNotPushed(ps []problem, dropStale bool) []problem {
+	var out []problem
+	for _, p := range ps {
+		if p.kind == "not pushed" || (dropStale && p.kind == "stale branch") {
+			continue
+		}
+		out = append(out, p)
 	}
-	return classifyIssueBranch(i, branch, prs, local, machineID(main), check), mergedPR(prs) != nil
+	return out
+}
+
+// issueProblems checks a task's issue against its branch and reports whether
+// the branch has a merged PR and any PR query error.
+func issueProblems(main string, i *Issue, branch string, local bool) ([]problem, bool, error) {
+	prs, err := prsForBranch(main, branch)
+	var check *localPRCheck
+	if err == nil {
+		if mp := mergedPR(prs); mp != nil && local {
+			in, tip, checkErr := localCommitInPR(main, branch, mp)
+			check = &localPRCheck{Checked: true, InPR: in, Tip: tip, Err: checkErr, PRNumber: mp.Number}
+		}
+	}
+	return classifyIssueBranch(i, branch, prs, err, local, machineID(main), check), err == nil && mergedPR(prs) != nil, err
+}
+
+// localBranchProblems queries PR state for a local task branch and combines
+// issue-level and branch-level problems.
+func localBranchProblems(main string, i *Issue, branch string, bp []problem) ([]problem, bool) {
+	prs, prErr := prsForBranch(main, branch)
+	var check *localPRCheck
+	if prErr == nil {
+		if mp := mergedPR(prs); mp != nil {
+			in, tip, checkErr := localCommitInPR(main, branch, mp)
+			check = &localPRCheck{Checked: true, InPR: in, Tip: tip, Err: checkErr, PRNumber: mp.Number}
+		}
+	}
+	return combineLocalBranchProblems(i, branch, prs, prErr, machineID(main), check, bp)
+}
+
+// combineLocalBranchProblems merges issue/PR findings with branchState
+// findings, suppressing generic "not pushed" (`git push -u`) noise when a
+// branch is merged or its PR state cannot be confirmed, while preserving
+// confirmed extra-commit and unpushed-commit warnings.
+func combineLocalBranchProblems(i *Issue, branch string, prs []PR, prErr error, thisMachine string, check *localPRCheck, bp []problem) ([]problem, bool) {
+	ip := classifyIssueBranch(i, branch, prs, prErr, true, thisMachine, check)
+	delivered := slices.ContainsFunc(ip, isDeliveredProblem)
+	switch {
+	case prErr != nil:
+		dropStale := i.State == "CLOSED" || i.labelWith("status") == "merged"
+		bp = filterNotPushed(bp, dropStale)
+	case mergedPR(prs) != nil:
+		if check != nil && check.Checked && check.Err == nil && !check.InPR {
+			// Confirmed extra local commits: keep bp unfiltered.
+		} else {
+			bp = filterMergedBranchNoise(bp)
+		}
+	}
+	return append(ip, bp...), delivered
 }
 
 type localPRCheck struct {
@@ -313,11 +362,13 @@ type localPRCheck struct {
 
 // classifyIssueBranch distinguishes delivered tasks waiting only for local
 // cleanup from mismatches that need manual checking.
-func classifyIssueBranch(i *Issue, branch string, prs []PR, local bool, thisMachine string, check *localPRCheck) []problem {
+func classifyIssueBranch(i *Issue, branch string, prs []PR, prErr error, local bool, thisMachine string, check *localPRCheck) []problem {
 	var ps []problem
 	st := i.labelWith("status")
-	merged := mergedPR(prs) != nil
+	merged := prErr == nil && mergedPR(prs) != nil
 	switch {
+	case prErr != nil:
+		ps = append(ps, problem{"needs manual check", fmt.Sprintf("#%d %s: failed to query PRs (%v)", i.Number, branch, prErr), "check gh auth/network, then run devflow status or devflow cleanup " + strconv.Itoa(i.Number) + " (dry run)"})
 	case merged && local:
 		// Never classify a branch as delivered or safe to drop if local commits
 		// go beyond the merged PR head or containment cannot be confirmed.

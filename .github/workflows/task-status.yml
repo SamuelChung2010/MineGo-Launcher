@@ -4,6 +4,8 @@
 #   back to draft    -> status:in-progress
 #   merged into main -> status:done and close, EXCEPT:
 #     - status:blocked / status:cancelled: keep unchanged, notify coordinator
+#     - another PR for the same task merged in the same second: status:merged,
+#       keep open and notify coordinator
 #     - keep-open: status:merged, keep open (does not occupy machine quota)
 #     - needs-real-machine and PR body "L3 实机" missing, unchecked, or
 #       ambiguous: status:merged, keep open and comment "等待实机验收"
@@ -41,8 +43,13 @@ jobs:
         run: |
           set -euo pipefail
 
-          task_num() {
-            printf '%s' "$1" | sed -nE 's#^task/0*([1-9][0-9]*)-.*#\1#p'
+          task_num_re='^task/0*([1-9][0-9]*)-'
+          parse_task_num() {
+            if [[ "$1" =~ $task_num_re ]]; then
+              REPLY="${BASH_REMATCH[1]}"
+            else
+              REPLY=""
+            fi
           }
 
           # Fast pre-filter using event metadata; live PR data is re-verified below.
@@ -54,22 +61,52 @@ jobs:
             echo "Ignoring PR #$PR targeting non-main branch: $BASE_REF"
             exit 0
           fi
-          if [ -z "$(task_num "$BRANCH")" ]; then
+          parse_task_num "$BRANCH"
+          if [ -z "$REPLY" ]; then
             echo "Not a task branch: $BRANCH"
             exit 0
           fi
 
-          # Fetch the live PR state, draft flag, base/head refs, merged_at, and body
+          pr_state=""
+          pr_merged=""
+          pr_draft=""
+          base_ref=""
+          branch=""
+          head_repo=""
+          pr_merged_at=""
+          pr_body=""
+
+          # Fetch live PR metadata and multiline body in a single gh api request
           # instead of trusting the event snapshot.
-          pr_meta=$(gh api "repos/$REPO/pulls/$PR" --jq '(.state // ""), (.merged | tostring), (.draft | tostring), (.base.ref // ""), (.head.ref // ""), (.head.repo.full_name // ""), (.merged_at // "")')
-          pr_state=$(printf '%s\n' "$pr_meta" | sed -n '1p' | tr -d '\r')
-          pr_merged=$(printf '%s\n' "$pr_meta" | sed -n '2p' | tr -d '\r')
-          pr_draft=$(printf '%s\n' "$pr_meta" | sed -n '3p' | tr -d '\r')
-          base_ref=$(printf '%s\n' "$pr_meta" | sed -n '4p' | tr -d '\r')
-          branch=$(printf '%s\n' "$pr_meta" | sed -n '5p' | tr -d '\r')
-          head_repo=$(printf '%s\n' "$pr_meta" | sed -n '6p' | tr -d '\r')
-          pr_merged_at=$(printf '%s\n' "$pr_meta" | sed -n '7p' | tr -d '\r')
-          pr_body=$(gh api "repos/$REPO/pulls/$PR" --jq '.body // ""')
+          read_pr() {
+            local raw _body_sep
+            raw=$(gh api "repos/$REPO/pulls/$PR" --jq '[(.state // ""), (.merged | tostring), (.draft | tostring), (.base.ref // ""), (.head.ref // ""), (.head.repo.full_name // ""), (.merged_at // ""), "---BODY---", (.body // "")] | join("\n")')
+            {
+              IFS= read -r pr_state
+              IFS= read -r pr_merged
+              IFS= read -r pr_draft
+              IFS= read -r base_ref
+              IFS= read -r branch
+              IFS= read -r head_repo
+              IFS= read -r pr_merged_at
+              IFS= read -r _body_sep
+              IFS= read -r -d '' pr_body || true
+            } <<< "$raw"
+            pr_state=${pr_state%$'\r'}
+            pr_merged=${pr_merged%$'\r'}
+            pr_draft=${pr_draft%$'\r'}
+            base_ref=${base_ref%$'\r'}
+            branch=${branch%$'\r'}
+            head_repo=${head_repo%$'\r'}
+            pr_merged_at=${pr_merged_at%$'\r'}
+            _body_sep=${_body_sep%$'\r'}
+            if [ "$_body_sep" != "---BODY---" ]; then
+              echo "Unexpected PR metadata format for #$PR" >&2
+              exit 1
+            fi
+          }
+
+          read_pr
 
           if [ "$head_repo" != "$REPO" ]; then
             echo "Ignoring cross-repository PR #$PR (live head repo: ${head_repo:-<deleted>})"
@@ -79,7 +116,8 @@ jobs:
             echo "Ignoring PR #$PR targeting non-main branch: $base_ref"
             exit 0
           fi
-          n=$(task_num "$branch")
+          parse_task_num "$branch"
+          n="$REPLY"
           if [ -z "$n" ]; then
             echo "Not a task branch: $branch"
             exit 0
@@ -91,14 +129,19 @@ jobs:
           cancelled=false
 
           has_label() {
-            printf '%s\n' "$all_labels" | grep -Fxq -- "$1"
+            [ -n "$1" ] && [[ $'\n'"$all_labels"$'\n' == *$'\n'"$1"$'\n'* ]]
           }
 
           refresh_issue() {
             local info
             info=$(gh issue view "$n" --repo "$REPO" --json state,labels --jq '.state, (.labels[].name)')
-            issue_state=$(printf '%s\n' "$info" | sed -n '1p' | tr -d '\r')
-            all_labels=$(printf '%s\n' "$info" | sed '1d' | tr -d '\r')
+            info=${info//$'\r'/}
+            issue_state=${info%%$'\n'*}
+            if [[ "$info" == *$'\n'* ]]; then
+              all_labels=${info#*$'\n'}
+            else
+              all_labels=""
+            fi
             if [ "$issue_state" != "OPEN" ] && [ "$issue_state" != "CLOSED" ]; then
               echo "Unexpected state for #$n: '$issue_state'" >&2
               exit 1
@@ -112,8 +155,9 @@ jobs:
           # Match only the PR template's "L3 实机" checkbox line. Missing,
           # unchecked, or ambiguous (both checked and unchecked) lines stay open.
           l3_checked() {
-            local matches checked unchecked
-            matches=$(printf '%s\n' "${pr_body:-}" | tr -d '\r' | grep -E '^[[:space:]]*[-*][[:space:]]+\[[ xX]\][[:space:]]+\**L3[[:space:]]+实机\**([[:space:]]|:|：|$)' || true)
+            local body matches checked unchecked
+            body=${pr_body//$'\r'/}
+            matches=$(printf '%s\n' "$body" | grep -E '^[[:space:]]*[-*][[:space:]]+\[[ xX]\][[:space:]]+\**L3[[:space:]]+实机\**([[:space:]]|:|：|$)' || true)
             if [ -z "$matches" ]; then
               return 1
             fi
@@ -124,17 +168,16 @@ jobs:
 
           set_status() {
             local target="status:$1"
-            local current_statuses has_target=false lbl
-            current_statuses=$(printf '%s\n' "$all_labels" | grep -E '^status:' || true)
+            local has_target=false lbl
             local args=()
             while IFS= read -r lbl; do
-              [ -z "$lbl" ] && continue
+              [[ "$lbl" == status:* ]] || continue
               if [ "$lbl" = "$target" ]; then
                 has_target=true
               else
                 args+=(--remove-label "$lbl")
               fi
-            done <<< "$current_statuses"
+            done <<< "$all_labels"
             if [ "$has_target" = false ]; then
               args+=(--add-label "$target")
             fi
@@ -175,7 +218,7 @@ jobs:
               echo "Issue #$n has protected status; ignoring $ACTION from PR #$PR"
               exit 0
             fi
-            # Re-read the issue right before writing to avoid racing with close.
+            # Re-read the issue right before writing to avoid racing with close or merge.
             refresh_issue
             if [ "$issue_state" = "CLOSED" ]; then
               echo "Issue #$n closed before write; ignoring $ACTION from PR #$PR"
@@ -184,6 +227,18 @@ jobs:
             if [ "$blocked" = true ] || [ "$cancelled" = true ] || has_label "status:done" || has_label "status:cleanup"; then
               echo "Issue #$n changed to protected status before write; ignoring $ACTION from PR #$PR"
               exit 0
+            fi
+            if has_label "status:merged"; then
+              read_pr
+              if [ "$pr_state" != "open" ]; then
+                echo "PR #$PR is now $pr_state while #$n is status:merged; ignoring stale $ACTION event"
+                exit 0
+              fi
+              if [ "$pr_draft" = "true" ]; then
+                status=in-progress
+              else
+                status=review
+              fi
             fi
             set_status "$status"
             echo "#$n -> status:$status"
@@ -205,25 +260,28 @@ jobs:
           all_prs=$(gh api --paginate "repos/$REPO/pulls?state=all&per_page=100" --jq '.[] | "\(.number)|\(.state // "")|\(.base.ref // "")|\(.head.ref // "")|\(.head.repo.full_name // "")|\(.merged_at // "")"')
           other_open=""
           newer_merged=""
+          same_second_merged=""
           while IFS='|' read -r other_num other_state other_base other_branch other_head_repo other_merged_at; do
             [ -z "$other_num" ] && continue
-            other_merged_at=$(printf '%s' "$other_merged_at" | tr -d '\r')
+            other_merged_at=${other_merged_at%$'\r'}
             if [ "$other_head_repo" != "$REPO" ]; then
               continue
             fi
             if [ "$other_num" = "$PR" ]; then
               continue
             fi
-            other_task=$(task_num "$other_branch")
-            if [ "$other_task" != "$n" ]; then
+            parse_task_num "$other_branch"
+            if [ "$REPLY" != "$n" ]; then
               continue
             fi
             if [ "$other_state" = "open" ]; then
               other_open="${other_open:+$other_open, }#$other_num"
             fi
             if [ "$other_base" = "main" ] && [ -n "$other_merged_at" ]; then
-              if [[ "$other_merged_at" > "$pr_merged_at" ]] || { [ "$other_merged_at" = "$pr_merged_at" ] && [ "$other_num" -gt "$PR" ]; }; then
+              if [[ "$other_merged_at" > "$pr_merged_at" ]]; then
                 newer_merged="#$other_num ($other_merged_at)"
+              elif [ "$other_merged_at" = "$pr_merged_at" ]; then
+                same_second_merged="${same_second_merged:+$same_second_merged, }#$other_num"
               fi
             fi
           done <<< "$all_prs"
@@ -248,7 +306,7 @@ jobs:
             exit 0
           fi
 
-          if [ -n "$other_open" ] && ! has_label "keep-open" && ! (has_label "needs-real-machine" && ! l3_checked); then
+          if [ -z "$same_second_merged" ] && [ -n "$other_open" ] && ! has_label "keep-open" && ! (has_label "needs-real-machine" && ! l3_checked); then
             gh issue comment "$n" --repo "$REPO" --body "**Merged** via #$PR. Kept open because other PR(s) for #$n are still open: $other_open."
             echo "#$n kept open (other open PRs: $other_open)"
             exit 0
@@ -263,6 +321,13 @@ jobs:
           fi
           if [ "$issue_state" = "CLOSED" ]; then
             echo "Issue #$n closed before write; skipping label edit and close for PR #$PR"
+            exit 0
+          fi
+
+          if [ -n "$same_second_merged" ]; then
+            set_status "merged"
+            gh issue comment "$n" --repo "$REPO" --body "**Merged** via #$PR, but another PR for #$n merged in the same second ($pr_merged_at): $same_second_merged. Marked \`status:merged\` and kept open; coordinator: please check."
+            echo "#$n -> status:merged (same-second merge with $same_second_merged)"
             exit 0
           fi
 

@@ -11,7 +11,7 @@ Backlog ──ready──▶ Ready ──assign──▶ Assigned ──start─
    └──────── 依赖未满足 ◀── Blocked ◀────┴───────────────────┘    ├── 退回 draft ─────┘
                                                                  │                   ▼ (keep-open / needs-real-machine 且 L3 未勾选)
                                                                  └── 后续 PR ◀─── Merged (保持打开，不占机器名额) ──验收完成──▶ Done (关闭)
-            Paused（handoff 后，等重新指派） · Cancelled（不做了：关闭 PR，cleanup 仅回收本机）
+            Paused（handoff 后，等重新指派） · Cancelled（不做了：关闭 PR，cleanup 回收本机并删除已包含在 PR 中的残留远端分支，不改 Issue 状态）
             status:cleanup 留作识别旧任务；status:merged 用于等待后续 PR 或实机验收的任务。
 ```
 
@@ -31,7 +31,7 @@ Backlog ──ready──▶ Ready ──assign──▶ Assigned ──start─
 | 本机回收（不改 Issue 状态） | 任务负责人（在任务所在机器） | `devflow cleanup <n> -apply`（删除本机工作树/分支及已包含在 PR 中的残留远端分支并留言，评论失败不算清理失败） | PR 已合并（或已取消且 PR 关闭）、本地分支不含 PR 之外的提交、工作树干净 |
 | 任意 → Blocked | 任何人 | 改标签 + 评论写清等待什么 | — |
 | In Progress → Paused | 任务负责人 | `devflow handoff <n> -note "..."` | 已提交、已推送 |
-| → Cancelled | 协调者 | 关闭 PR，改 `status:cancelled`，负责人 `devflow cleanup <n> -apply`（仅回收本机） | PR 保留全部提交（`refs/pull/N/head`） |
+| → Cancelled | 协调者 | 关闭 PR，改 `status:cancelled`，负责人 `devflow cleanup <n> -apply`（删除本机工作树/分支及已包含在 PR 中的残留远端分支，不改 Issue 状态） | PR 保留全部提交（`refs/pull/N/head`） |
 
 ## 1. 每台开发机的一次性准备
 

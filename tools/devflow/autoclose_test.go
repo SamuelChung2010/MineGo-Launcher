@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -68,6 +69,7 @@ type fakeState struct {
 	FailComment           bool                  ` + "`json:\"failComment\"`" + `
 	FailPRList            bool                  ` + "`json:\"failPRList\"`" + `
 	CloseBeforeSecondView bool                  ` + "`json:\"closeBeforeSecondView\"`" + `
+	MergeBeforeSecondView bool                  ` + "`json:\"mergeBeforeSecondView\"`" + `
 	IssueViewCount        int                   ` + "`json:\"issueViewCount\"`" + `
 }
 
@@ -140,6 +142,7 @@ func main() {
 
 	if args[0] == "api" {
 		endpoint := ""
+		paginate := slices.Contains(args, "--paginate")
 		for i := 1; i < len(args); i++ {
 			if args[i] == "--jq" || args[i] == "-q" {
 				i++
@@ -151,13 +154,16 @@ func main() {
 			endpoint = args[i]
 			break
 		}
-		jqExpr := flagVal(args, "--jq")
 		if strings.Contains(endpoint, "/pulls?") {
 			if s.FailPRList {
 				fmt.Fprintln(os.Stderr, "simulated pulls list failure")
 				os.Exit(1)
 			}
-			for _, p := range s.PRs {
+			limit := len(s.PRs)
+			if !paginate && limit > 100 {
+				limit = 100
+			}
+			for _, p := range s.PRs[:limit] {
 				headRepo := p.HeadRepo
 				if headRepo == "" && !p.IsCrossRepository {
 					headRepo = "SamuelChung2010/MineGo"
@@ -183,10 +189,6 @@ func main() {
 				fmt.Fprintln(os.Stderr, "fakegh: PR not found:", num)
 				os.Exit(1)
 			}
-			if strings.Contains(jqExpr, ".body") {
-				fmt.Print(p.Body)
-				return
-			}
 			headRepo := p.HeadRepo
 			if headRepo == "<deleted>" {
 				headRepo = ""
@@ -204,6 +206,8 @@ func main() {
 			fmt.Println(p.HeadRefName)
 			fmt.Println(headRepo)
 			fmt.Println(p.MergedAt)
+			fmt.Println("---BODY---")
+			fmt.Print(p.Body)
 			return
 		}
 		fmt.Fprintln(os.Stderr, "fakegh: unsupported api endpoint:", endpoint)
@@ -222,6 +226,18 @@ func main() {
 		if s.CloseBeforeSecondView && s.IssueViewCount >= 2 {
 			is.State = "CLOSED"
 			is.Labels = []string{"status:done"}
+		}
+		if s.MergeBeforeSecondView && s.IssueViewCount >= 2 {
+			is.State = "OPEN"
+			is.Labels = slices.DeleteFunc(is.Labels, func(l string) bool { return strings.HasPrefix(l, "status:") })
+			is.Labels = append(is.Labels, "status:merged")
+			for i := range s.PRs {
+				if strings.EqualFold(s.PRs[i].State, "open") {
+					s.PRs[i].State = "closed"
+					s.PRs[i].Merged = true
+					s.PRs[i].MergedAt = "2026-12-24T04:01:00Z"
+				}
+			}
 		}
 		save(statePath, s)
 		if flagVal(args, "--jq") != "" {
@@ -293,6 +309,10 @@ func main() {
 		save(statePath, s)
 
 	case "pr list":
+		if s.FailPRList {
+			fmt.Fprintln(os.Stderr, "simulated pr list failure")
+			os.Exit(1)
+		}
 		stateFilter := flagVal(args, "--state")
 		headFilter := flagVal(args, "--head")
 		var out []fakePR
@@ -361,6 +381,7 @@ type fakeGHState struct {
 	FailComment           bool                       `json:"failComment"`
 	FailPRList            bool                       `json:"failPRList"`
 	CloseBeforeSecondView bool                       `json:"closeBeforeSecondView"`
+	MergeBeforeSecondView bool                       `json:"mergeBeforeSecondView"`
 	IssueViewCount        int                        `json:"issueViewCount"`
 }
 
@@ -415,6 +436,34 @@ func hasGHCall(calls [][]string, verb, sub string) bool {
 	for _, c := range calls {
 		if len(c) >= 2 && c[0] == verb && c[1] == sub {
 			return true
+		}
+	}
+	return false
+}
+
+func countGHAPICalls(calls [][]string, substr string) int {
+	n := 0
+	for _, c := range calls {
+		if len(c) >= 2 && c[0] == "api" {
+			for _, a := range c[1:] {
+				if strings.Contains(a, substr) {
+					n++
+					break
+				}
+			}
+		}
+	}
+	return n
+}
+
+func hasGHAPIPaginateCall(calls [][]string, substr string) bool {
+	for _, c := range calls {
+		if len(c) >= 2 && c[0] == "api" && slices.Contains(c, "--paginate") {
+			for _, a := range c[1:] {
+				if strings.Contains(a, substr) {
+					return true
+				}
+			}
 		}
 	}
 	return false
@@ -575,6 +624,7 @@ func TestTaskStatusWorkflow(t *testing.T) {
 	script := extractTaskStatusScript(t)
 
 	t.Run("final merge closes issue as status:done", func(t *testing.T) {
+		t.Parallel()
 		st, calls, out, err := runWorkflowScript(t, bash, ghDir, script, workflowEvent{
 			branch: "task/124-merge-autoclose", action: "closed", pr: 129,
 		}, fakeGHState{
@@ -596,9 +646,13 @@ func TestTaskStatusWorkflow(t *testing.T) {
 		if !hasGHCall(calls, "issue", "close") {
 			t.Fatalf("expected gh issue close, calls=%v", calls)
 		}
+		if n := countGHAPICalls(calls, "/pulls/129"); n != 1 {
+			t.Fatalf("expected single PR metadata request (/pulls/129), got %d: %v", n, calls)
+		}
 	})
 
 	t.Run("keep-open sets status:merged without closing", func(t *testing.T) {
+		t.Parallel()
 		st, calls, out, err := runWorkflowScript(t, bash, ghDir, script, workflowEvent{
 			branch: "task/104-release-beta1", action: "closed", pr: 105,
 		}, fakeGHState{
@@ -623,6 +677,7 @@ func TestTaskStatusWorkflow(t *testing.T) {
 	})
 
 	t.Run("needs-real-machine respects strict L3 实机 template line", func(t *testing.T) {
+		t.Parallel()
 		cases := []struct {
 			name      string
 			labels    []string
@@ -672,6 +727,7 @@ func TestTaskStatusWorkflow(t *testing.T) {
 	})
 
 	t.Run("closed without merging changes nothing", func(t *testing.T) {
+		t.Parallel()
 		st, calls, out, err := runWorkflowScript(t, bash, ghDir, script, workflowEvent{
 			branch: "task/050-foo", action: "closed", pr: 51,
 		}, fakeGHState{
@@ -689,6 +745,7 @@ func TestTaskStatusWorkflow(t *testing.T) {
 	})
 
 	t.Run("ignores fork, deleted fork, non-main base, non-task branch, task/000", func(t *testing.T) {
+		t.Parallel()
 		cases := []struct {
 			name string
 			ev   workflowEvent
@@ -717,6 +774,7 @@ func TestTaskStatusWorkflow(t *testing.T) {
 	})
 
 	t.Run("blocked and cancelled notify coordinator without closing", func(t *testing.T) {
+		t.Parallel()
 		cases := []struct {
 			name   string
 			state  string
@@ -755,7 +813,90 @@ func TestTaskStatusWorkflow(t *testing.T) {
 		}
 	})
 
+	t.Run("same-second merges keep open as status:merged in both directions", func(t *testing.T) {
+		t.Parallel()
+		const sameTS = "2026-12-17T07:01:28Z"
+
+		t.Run("higher PR L3 checked and lower PR L3 unchecked", func(t *testing.T) {
+			st := fakeGHState{
+				Issues: map[string]*fakeIssueState{
+					"104": {Number: 104, State: "OPEN", Labels: []string{"status:review", "needs-real-machine"}},
+				},
+				PRs: []fakePRState{
+					mergedPRState(105, "task/104-release-beta1", sameTS, "- [ ] L3 实机：未测\n"),
+					mergedPRState(106, "task/104-readme-latest", sameTS, "- [x] L3 实机：已测\n"),
+				},
+			}
+			// Run #106 first, then #105.
+			st, calls106, out, err := runWorkflowScript(t, bash, ghDir, script, workflowEvent{
+				branch: "task/104-readme-latest", action: "closed", pr: 106,
+			}, st)
+			if err != nil {
+				t.Fatalf("PR #106: %v\n%s", err, out)
+			}
+			if st.Issues["104"].State != "OPEN" || !slices.Contains(st.Issues["104"].Labels, "status:merged") || hasGHCall(calls106, "issue", "close") {
+				t.Fatalf("after #106 must stay OPEN/status:merged: issue=%+v calls=%v", st.Issues["104"], calls106)
+			}
+			if len(st.Comments) != 1 || !strings.Contains(st.Comments[0], "#105") || !strings.Contains(st.Comments[0], "coordinator") {
+				t.Fatalf("expected coordinator comment mentioning #105, got %v", st.Comments)
+			}
+
+			st, calls105, out, err := runWorkflowScript(t, bash, ghDir, script, workflowEvent{
+				branch: "task/104-release-beta1", action: "closed", pr: 105,
+			}, st)
+			if err != nil {
+				t.Fatalf("PR #105: %v\n%s", err, out)
+			}
+			if st.Issues["104"].State != "OPEN" || !slices.Contains(st.Issues["104"].Labels, "status:merged") || hasGHCall(calls105, "issue", "close") {
+				t.Fatalf("after #105 must stay OPEN/status:merged: issue=%+v calls=%v", st.Issues["104"], calls105)
+			}
+			if len(st.Comments) != 2 || !strings.Contains(st.Comments[1], "#106") {
+				t.Fatalf("expected coordinator comment mentioning #106, got %v", st.Comments)
+			}
+		})
+
+		t.Run("lower PR L3 checked and higher PR L3 unchecked", func(t *testing.T) {
+			st := fakeGHState{
+				Issues: map[string]*fakeIssueState{
+					"104": {Number: 104, State: "OPEN", Labels: []string{"status:review", "needs-real-machine"}},
+				},
+				PRs: []fakePRState{
+					mergedPRState(105, "task/104-release-beta1", sameTS, "- [x] L3 实机：已测\n"),
+					mergedPRState(106, "task/104-readme-latest", sameTS, "- [ ] L3 实机：未测\n"),
+				},
+			}
+			// Run #105 first, then #106.
+			st, calls105, out, err := runWorkflowScript(t, bash, ghDir, script, workflowEvent{
+				branch: "task/104-release-beta1", action: "closed", pr: 105,
+			}, st)
+			if err != nil {
+				t.Fatalf("PR #105: %v\n%s", err, out)
+			}
+			if st.Issues["104"].State != "OPEN" || !slices.Contains(st.Issues["104"].Labels, "status:merged") || hasGHCall(calls105, "issue", "close") {
+				t.Fatalf("after #105 must stay OPEN/status:merged: issue=%+v calls=%v", st.Issues["104"], calls105)
+			}
+			if len(st.Comments) != 1 || !strings.Contains(st.Comments[0], "#106") || !strings.Contains(st.Comments[0], "coordinator") {
+				t.Fatalf("expected coordinator comment mentioning #106, got %v", st.Comments)
+			}
+
+			st, calls106, out, err := runWorkflowScript(t, bash, ghDir, script, workflowEvent{
+				branch: "task/104-readme-latest", action: "closed", pr: 106,
+			}, st)
+			if err != nil {
+				t.Fatalf("PR #106: %v\n%s", err, out)
+			}
+			if st.Issues["104"].State != "OPEN" || !slices.Contains(st.Issues["104"].Labels, "status:merged") || hasGHCall(calls106, "issue", "close") {
+				t.Fatalf("after #106 must stay OPEN/status:merged: issue=%+v calls=%v", st.Issues["104"], calls106)
+			}
+			if len(st.Comments) != 2 || !strings.Contains(st.Comments[1], "#105") {
+				t.Fatalf("expected coordinator comment mentioning #105, got %v", st.Comments)
+			}
+		})
+	})
+
 	t.Run("stale and out-of-order events", func(t *testing.T) {
+		t.Parallel()
+
 		t.Run("replaying earlier #105 merge (L3 checked) does not close #104 after #106 (L3 unchecked)", func(t *testing.T) {
 			st, calls, out, err := runWorkflowScript(t, bash, ghDir, script, workflowEvent{
 				branch: "task/104-release-beta1", action: "closed", pr: 105,
@@ -803,6 +944,31 @@ func TestTaskStatusWorkflow(t *testing.T) {
 			}
 		})
 
+		t.Run("ready_for_review interleaved with merge re-reads PR and exits", func(t *testing.T) {
+			st, calls, out, err := runWorkflowScript(t, bash, ghDir, script, workflowEvent{
+				branch: "task/104-readme-latest", action: "ready_for_review", pr: 106,
+			}, fakeGHState{
+				Issues: map[string]*fakeIssueState{
+					"104": {Number: 104, State: "OPEN", Labels: []string{"status:in-progress", "needs-real-machine"}},
+				},
+				PRs:                   []fakePRState{openPRState(106, "task/104-readme-latest", false)},
+				MergeBeforeSecondView: true,
+			})
+			if err != nil {
+				t.Fatalf("unexpected error: %v\n%s", err, out)
+			}
+			got := st.Issues["104"]
+			if got.State != "OPEN" || !slices.Contains(got.Labels, "status:merged") || slices.Contains(got.Labels, "status:review") {
+				t.Fatalf("interleaved ready reverted merged issue: %+v", got)
+			}
+			if hasGHCall(calls, "issue", "edit") {
+				t.Fatalf("interleaved ready must not edit issue, calls=%v", calls)
+			}
+			if n := countGHAPICalls(calls, "/pulls/106"); n != 2 {
+				t.Fatalf("expected 2 PR reads (initial + re-read on status:merged), got %d: %v", n, calls)
+			}
+		})
+
 		t.Run("ready_for_review uses live draft flag instead of event", func(t *testing.T) {
 			st, _, out, err := runWorkflowScript(t, bash, ghDir, script, workflowEvent{
 				branch: "task/085-x", action: "ready_for_review", pr: 86,
@@ -822,6 +988,7 @@ func TestTaskStatusWorkflow(t *testing.T) {
 	})
 
 	t.Run("pre-write re-read skips mutations if issue closed concurrently", func(t *testing.T) {
+		t.Parallel()
 		st, calls, out, err := runWorkflowScript(t, bash, ghDir, script, workflowEvent{
 			branch: "task/088-x", action: "closed", pr: 89,
 		}, fakeGHState{
@@ -843,6 +1010,7 @@ func TestTaskStatusWorkflow(t *testing.T) {
 	})
 
 	t.Run("paginated PR lookup finds open sibling PR beyond 200 and fails safe on API error", func(t *testing.T) {
+		t.Parallel()
 		var prs []fakePRState
 		for i := 1; i <= 204; i++ {
 			prs = append(prs, mergedPRState(i, fmt.Sprintf("task/%03d-other", 1000+i), "2026-12-01T00:00:00Z", ""))
@@ -860,6 +1028,9 @@ func TestTaskStatusWorkflow(t *testing.T) {
 		})
 		if err != nil {
 			t.Fatalf("unexpected error: %v\n%s", err, out)
+		}
+		if !hasGHAPIPaginateCall(calls, "/pulls?") {
+			t.Fatalf("expected gh api --paginate on /pulls?, calls=%v", calls)
 		}
 		if st.Issues["200"].State != "OPEN" || hasGHCall(calls, "issue", "close") {
 			t.Fatalf("must keep open because PR #206 beyond 200 items is open: issue=%+v calls=%v", st.Issues["200"], calls)
@@ -881,12 +1052,16 @@ func TestTaskStatusWorkflow(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected non-zero exit when pulls API fails")
 		}
+		if !hasGHAPIPaginateCall(calls, "/pulls?") {
+			t.Fatalf("expected gh api --paginate on /pulls? even on failure, calls=%v", calls)
+		}
 		if st.Issues["200"].State != "OPEN" || hasGHCall(calls, "issue", "close") {
 			t.Fatalf("must not close issue on pulls API failure: %+v calls=%v", st.Issues["200"], calls)
 		}
 	})
 
 	t.Run("late and duplicate events do not revert closed or done issue", func(t *testing.T) {
+		t.Parallel()
 		for _, ev := range []workflowEvent{
 			{branch: "task/080-x", action: "ready_for_review", pr: 81},
 			{branch: "task/080-x", action: "converted_to_draft", pr: 81},
@@ -933,6 +1108,7 @@ func TestTaskStatusWorkflow(t *testing.T) {
 	})
 
 	t.Run("close failure fails job and rerun finishes cleanly", func(t *testing.T) {
+		t.Parallel()
 		state := fakeGHState{
 			Issues: map[string]*fakeIssueState{
 				"90": {Number: 90, State: "OPEN", Labels: []string{"status:review"}},
@@ -973,6 +1149,7 @@ func TestTaskStatusWorkflow(t *testing.T) {
 	})
 
 	t.Run("normal non-merge lifecycle", func(t *testing.T) {
+		t.Parallel()
 		st := fakeGHState{
 			Issues: map[string]*fakeIssueState{
 				"95": {Number: 95, State: "OPEN", Labels: []string{"status:in-progress"}},
@@ -995,6 +1172,8 @@ func TestTaskStatusWorkflow(t *testing.T) {
 	})
 
 	t.Run("sample #104 twice merged", func(t *testing.T) {
+		t.Parallel()
+
 		t.Run("with keep-open removed before final PR #106", func(t *testing.T) {
 			st := fakeGHState{
 				Issues: map[string]*fakeIssueState{
@@ -1304,39 +1483,43 @@ func TestClassifyIssueBranch(t *testing.T) {
 	inPR := &localPRCheck{Checked: true, InPR: true, Tip: "abc", PRNumber: 10}
 	extraCommits := &localPRCheck{Checked: true, InPR: false, Tip: "def123456789", PRNumber: 10}
 	unconfirmed := &localPRCheck{Checked: true, Err: os.ErrNotExist, PRNumber: 10}
+	prErr := errors.New("gh failed")
 
 	cases := []struct {
 		name      string
 		issue     *Issue
 		prs       []PR
+		prErr     error
 		check     *localPRCheck
 		local     bool
 		delivered bool
 		wantKind  string
 	}{
-		{"closed done merged local", mkIssue(1, "CLOSED", "status:done"), merged, inPR, true, true, kindDeliveredPendingCleanup},
-		{"closed legacy merged local", mkIssue(2, "CLOSED", "status:merged"), merged, inPR, true, true, kindDeliveredPendingCleanup},
-		{"closed legacy cleanup local", mkIssue(3, "CLOSED", "status:cleanup"), merged, inPR, true, true, kindDeliveredPendingCleanup},
-		{"closed done with extra local commits", mkIssue(17, "CLOSED", "status:done"), merged, extraCommits, true, false, "needs manual check"},
-		{"closed done with unconfirmed PR head", mkIssue(18, "CLOSED", "status:done"), merged, unconfirmed, true, false, "needs manual check"},
-		{"open merged with keep-open", mkIssue(4, "OPEN", "status:merged", "keep-open"), merged, inPR, true, false, kindWaitingFollowUp},
-		{"open merged with needs-real-machine", mkIssue(5, "OPEN", "status:merged", "needs-real-machine"), merged, inPR, true, false, kindWaitingFollowUp},
-		{"open merged with both labels", mkIssue(14, "OPEN", "status:merged", "keep-open", "needs-real-machine"), merged, inPR, true, false, kindWaitingFollowUp},
-		{"open merged without labels", mkIssue(15, "OPEN", "status:merged"), merged, inPR, true, false, kindWaitingFollowUp},
-		{"open legacy cleanup local", mkIssue(16, "OPEN", "status:cleanup"), merged, inPR, true, false, "needs manual check"},
-		{"open keep-open merged local", mkIssue(6, "OPEN", "status:in-progress", "keep-open"), merged, inPR, true, false, "needs manual check"},
-		{"open blocked merged local", mkIssue(7, "OPEN", "status:blocked"), merged, inPR, true, false, "needs manual check"},
-		{"open cancelled merged local", mkIssue(8, "OPEN", "status:cancelled"), merged, inPR, true, false, "needs manual check"},
-		{"open review merged local", mkIssue(9, "OPEN", "status:review"), merged, inPR, true, false, "needs manual check"},
-		{"closed cancelled merged local", mkIssue(10, "CLOSED", "status:cancelled"), merged, inPR, true, false, "needs manual check"},
-		{"closed in-progress merged local", mkIssue(11, "CLOSED", "status:in-progress"), merged, inPR, true, false, "needs manual check"},
-		{"closed unmerged local", mkIssue(12, "CLOSED", "status:cancelled"), closed, nil, true, false, "closed issue, live branch"},
-		{"open ready with branch", mkIssue(13, "OPEN", "status:ready"), nil, nil, true, false, "work before assignment"},
+		{"closed done merged local", mkIssue(1, "CLOSED", "status:done"), merged, nil, inPR, true, true, kindDeliveredPendingCleanup},
+		{"closed legacy merged local", mkIssue(2, "CLOSED", "status:merged"), merged, nil, inPR, true, true, kindDeliveredPendingCleanup},
+		{"closed legacy cleanup local", mkIssue(3, "CLOSED", "status:cleanup"), merged, nil, inPR, true, true, kindDeliveredPendingCleanup},
+		{"closed done with extra local commits", mkIssue(17, "CLOSED", "status:done"), merged, nil, extraCommits, true, false, "needs manual check"},
+		{"closed done with unconfirmed PR head", mkIssue(18, "CLOSED", "status:done"), merged, nil, unconfirmed, true, false, "needs manual check"},
+		{"closed done with PR query error", mkIssue(19, "CLOSED", "status:done"), nil, prErr, nil, true, false, "needs manual check"},
+		{"open merged with PR query error", mkIssue(20, "OPEN", "status:merged"), nil, prErr, nil, true, false, "needs manual check"},
+		{"open merged with keep-open", mkIssue(4, "OPEN", "status:merged", "keep-open"), merged, nil, inPR, true, false, kindWaitingFollowUp},
+		{"open merged with needs-real-machine", mkIssue(5, "OPEN", "status:merged", "needs-real-machine"), merged, nil, inPR, true, false, kindWaitingFollowUp},
+		{"open merged with both labels", mkIssue(14, "OPEN", "status:merged", "keep-open", "needs-real-machine"), merged, nil, inPR, true, false, kindWaitingFollowUp},
+		{"open merged without labels", mkIssue(15, "OPEN", "status:merged"), merged, nil, inPR, true, false, kindWaitingFollowUp},
+		{"open legacy cleanup local", mkIssue(16, "OPEN", "status:cleanup"), merged, nil, inPR, true, false, "needs manual check"},
+		{"open keep-open merged local", mkIssue(6, "OPEN", "status:in-progress", "keep-open"), merged, nil, inPR, true, false, "needs manual check"},
+		{"open blocked merged local", mkIssue(7, "OPEN", "status:blocked"), merged, nil, inPR, true, false, "needs manual check"},
+		{"open cancelled merged local", mkIssue(8, "OPEN", "status:cancelled"), merged, nil, inPR, true, false, "needs manual check"},
+		{"open review merged local", mkIssue(9, "OPEN", "status:review"), merged, nil, inPR, true, false, "needs manual check"},
+		{"closed cancelled merged local", mkIssue(10, "CLOSED", "status:cancelled"), merged, nil, inPR, true, false, "needs manual check"},
+		{"closed in-progress merged local", mkIssue(11, "CLOSED", "status:in-progress"), merged, nil, inPR, true, false, "needs manual check"},
+		{"closed unmerged local", mkIssue(12, "CLOSED", "status:cancelled"), closed, nil, nil, true, false, "closed issue, live branch"},
+		{"open ready with branch", mkIssue(13, "OPEN", "status:ready"), nil, nil, nil, true, false, "work before assignment"},
 	}
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			ps := classifyIssueBranch(c.issue, "task/001-x", c.prs, c.local, "m1", c.check)
+			ps := classifyIssueBranch(c.issue, "task/001-x", c.prs, c.prErr, c.local, "m1", c.check)
 			if len(ps) != 1 {
 				t.Fatalf("got %d problems: %+v", len(ps), ps)
 			}
@@ -1359,4 +1542,178 @@ func TestClassifyIssueBranch(t *testing.T) {
 	if len(filtered) != 1 || filtered[0].kind != "unpushed commits" {
 		t.Fatalf("filterMergedBranchNoise = %+v", filtered)
 	}
+}
+
+func TestCombineLocalBranchProblems(t *testing.T) {
+	merged := []PR{{Number: 10, State: "MERGED", HeadRefOid: "abc"}}
+	inPR := &localPRCheck{Checked: true, InPR: true, Tip: "abc", PRNumber: 10}
+	extraCommits := &localPRCheck{Checked: true, InPR: false, Tip: "def123456789", PRNumber: 10}
+	unconfirmed := &localPRCheck{Checked: true, Err: os.ErrNotExist, PRNumber: 10}
+	bpDeletedRemote := []problem{
+		{kind: "not pushed", detail: "task/120-x", fix: "git push -u origin task/120-x"},
+		{kind: "stale branch", detail: "task/120-x: last commit 5 days ago", fix: "post progress"},
+	}
+
+	hasNotPushed := func(ps []problem) bool {
+		return slices.ContainsFunc(ps, func(p problem) bool {
+			return p.kind == "not pushed" || strings.Contains(p.fix, "git push -u")
+		})
+	}
+
+	t.Run("unconfirmed PR head suppresses git push -u and keeps manual check", func(t *testing.T) {
+		ps, delivered := combineLocalBranchProblems(
+			mkIssue(120, "OPEN", "status:merged", "needs-real-machine"),
+			"task/120-x", merged, nil, "m1", unconfirmed, bpDeletedRemote,
+		)
+		if delivered {
+			t.Fatal("must not be delivered")
+		}
+		if hasNotPushed(ps) {
+			t.Fatalf("must suppress git push -u when PR head is unconfirmed: %+v", ps)
+		}
+		if len(ps) != 1 || ps[0].kind != "needs manual check" || !strings.Contains(ps[0].detail, "cannot confirm") {
+			t.Fatalf("unexpected problems: %+v", ps)
+		}
+	})
+
+	t.Run("PR query error on closed/done suppresses git push -u and keeps manual check", func(t *testing.T) {
+		ps, delivered := combineLocalBranchProblems(
+			mkIssue(120, "CLOSED", "status:done"),
+			"task/120-x", nil, errors.New("network"), "m1", nil, bpDeletedRemote,
+		)
+		if delivered {
+			t.Fatal("must not be delivered")
+		}
+		if hasNotPushed(ps) {
+			t.Fatalf("must suppress git push -u on PR query error: %+v", ps)
+		}
+		if len(ps) != 1 || ps[0].kind != "needs manual check" || !strings.Contains(ps[0].detail, "failed to query PRs") {
+			t.Fatalf("unexpected problems: %+v", ps)
+		}
+	})
+
+	t.Run("PR query error on open/merged suppresses git push -u and keeps manual check", func(t *testing.T) {
+		ps, delivered := combineLocalBranchProblems(
+			mkIssue(120, "OPEN", "status:merged"),
+			"task/120-x", nil, errors.New("auth"), "m1", nil, bpDeletedRemote[:1],
+		)
+		if delivered || hasNotPushed(ps) {
+			t.Fatalf("unexpected delivered=%v problems=%+v", delivered, ps)
+		}
+		if len(ps) != 1 || ps[0].kind != "needs manual check" || !strings.Contains(ps[0].detail, "failed to query PRs") {
+			t.Fatalf("unexpected problems: %+v", ps)
+		}
+	})
+
+	t.Run("confirmed extra local commits still reported with push guidance", func(t *testing.T) {
+		ps, delivered := combineLocalBranchProblems(
+			mkIssue(120, "CLOSED", "status:done"),
+			"task/120-x", merged, nil, "m1", extraCommits, bpDeletedRemote[:1],
+		)
+		if delivered {
+			t.Fatal("must not be delivered")
+		}
+		if !slices.ContainsFunc(ps, func(p problem) bool {
+			return p.kind == "needs manual check" && strings.Contains(p.detail, "has local commits not in merged PR")
+		}) {
+			t.Fatalf("expected extra-commits manual check: %+v", ps)
+		}
+		if !hasNotPushed(ps) {
+			t.Fatalf("expected bp push finding preserved for confirmed extra commits: %+v", ps)
+		}
+	})
+
+	t.Run("open/merged with confirmed PR head reports waiting follow-up without git push -u", func(t *testing.T) {
+		ps, delivered := combineLocalBranchProblems(
+			mkIssue(120, "OPEN", "status:merged", "keep-open"),
+			"task/120-x", merged, nil, "m1", inPR, bpDeletedRemote,
+		)
+		if delivered || hasNotPushed(ps) {
+			t.Fatalf("unexpected delivered=%v problems=%+v", delivered, ps)
+		}
+		if len(ps) != 1 || ps[0].kind != kindWaitingFollowUp {
+			t.Fatalf("unexpected problems: %+v", ps)
+		}
+	})
+}
+
+func TestLocalBranchProblemsCombined(t *testing.T) {
+	ghDir := t.TempDir()
+	buildFakeGH(t, ghDir)
+	t.Setenv("PATH", ghDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("MINEGO_MACHINE", "m1")
+
+	mainDir, wtDir, prHead := setupCleanupRepo(t, 128, "task/128-status-combined")
+	stateFile := filepath.Join(t.TempDir(), "state.json")
+	t.Setenv("FAKE_GH_STATE", stateFile)
+
+	// Remote branch does not exist (simulates GitHub deleting branch on merge),
+	// so branchState produces "not pushed" with `git push -u`.
+	runCheck := func(is *Issue) ([]problem, bool) {
+		var bp []problem
+		branchState(mainDir, "task/128-status-combined", 2, &bp)
+		return localBranchProblems(mainDir, is, "task/128-status-combined", bp)
+	}
+
+	t.Run("missing PR head object reports manual check only without git push -u", func(t *testing.T) {
+		writeFakeGHState(t, stateFile, fakeGHState{
+			PRs: []fakePRState{
+				{Number: 140, State: "MERGED", HeadRefName: "task/128-status-combined", HeadRefOid: strings.Repeat("b", 40)},
+			},
+		})
+		ps, delivered := runCheck(mkIssue(128, "OPEN", "status:merged", "needs-real-machine"))
+		if delivered {
+			t.Fatal("must not be delivered")
+		}
+		for _, p := range ps {
+			if p.kind == "not pushed" || strings.Contains(p.fix, "git push -u") {
+				t.Fatalf("must not suggest git push -u: %+v", ps)
+			}
+		}
+		if len(ps) != 1 || ps[0].kind != "needs manual check" || !strings.Contains(ps[0].detail, "cannot confirm") {
+			t.Fatalf("unexpected combined problems: %+v", ps)
+		}
+	})
+
+	t.Run("PR query failure reports manual check only without git push -u", func(t *testing.T) {
+		writeFakeGHState(t, stateFile, fakeGHState{FailPRList: true})
+		ps, delivered := runCheck(mkIssue(128, "OPEN", "status:merged"))
+		if delivered {
+			t.Fatal("must not be delivered")
+		}
+		for _, p := range ps {
+			if p.kind == "not pushed" || strings.Contains(p.fix, "git push -u") {
+				t.Fatalf("must not suggest git push -u on PR query failure: %+v", ps)
+			}
+		}
+		if len(ps) != 1 || ps[0].kind != "needs manual check" || !strings.Contains(ps[0].detail, "failed to query PRs") {
+			t.Fatalf("unexpected combined problems: %+v", ps)
+		}
+	})
+
+	t.Run("confirmed extra local commit reports extra commits", func(t *testing.T) {
+		if err := os.WriteFile(filepath.Join(wtDir, "extra.txt"), []byte("more\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := git(wtDir, "add", "extra.txt"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := git(wtDir, "commit", "-m", "extra work"); err != nil {
+			t.Fatal(err)
+		}
+		writeFakeGHState(t, stateFile, fakeGHState{
+			PRs: []fakePRState{
+				{Number: 140, State: "MERGED", HeadRefName: "task/128-status-combined", HeadRefOid: prHead},
+			},
+		})
+		ps, delivered := runCheck(mkIssue(128, "CLOSED", "status:done"))
+		if delivered {
+			t.Fatal("must not be delivered")
+		}
+		if !slices.ContainsFunc(ps, func(p problem) bool {
+			return p.kind == "needs manual check" && strings.Contains(p.detail, "has local commits not in merged PR")
+		}) {
+			t.Fatalf("expected extra-commits problem: %+v", ps)
+		}
+	})
 }
