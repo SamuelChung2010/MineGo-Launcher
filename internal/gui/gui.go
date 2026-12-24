@@ -187,8 +187,9 @@ type Model struct {
 	// defaultGameRoot fills an empty GameRoot when the settings load
 	// (SetDefaultGameRoot). Set before loading; read on the main thread.
 	defaultGameRoot string
-	// checkForUpdates is SetCheckForUpdates's function; nil does nothing.
-	checkForUpdates func()
+	// updater is SetUpdater's; nil never updates.
+	updater Updater
+	update  updateState
 	// versionsTimeout bounds one Versions call, so a hung network shows an
 	// error instead of an endless wait. Set before loading.
 	versionsTimeout time.Duration
@@ -386,6 +387,7 @@ func NewModel(api core.API) *Model {
 		contentPages:          contentPages,
 		modpackInstallEnabled: modpackInstallReady,
 		openFiles:             mygo.Dialog.Open,
+		update:                newUpdateState(),
 		iconCache:             make(map[string]*iconCacheEntry),
 		iconSem:               make(chan struct{}, 6),
 	}
@@ -397,12 +399,6 @@ func NewModel(api core.API) *Model {
 // LoadSync or RefreshAsync.
 func (m *Model) SetDefaultGameRoot(dir string) {
 	m.defaultGameRoot = dir
-}
-
-// SetCheckForUpdates sets what the "检查更新" button of the "更多" page does.
-// Call it before the window opens.
-func (m *Model) SetCheckForUpdates(check func()) {
-	m.checkForUpdates = check
 }
 
 // SetPage switches the active sidebar page. Must run on the main thread.

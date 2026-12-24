@@ -1,34 +1,73 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"log"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
 
 	"github.com/SamuelChung2010/MineGo/core"
 	"github.com/SamuelChung2010/MineGo/core/netx"
+	"github.com/SamuelChung2010/MineGo/internal/gui"
 	"github.com/SamuelChung2010/MineGo/internal/mygoadapter"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/updater"
 )
 
-// useUpdater adds MyGo's updater (ADR 0013): it checks GitHub's latest
-// release shortly after launch and once a day, offers a newer version in a
-// window of its own, and installs only what is signed with the key of
-// updates.publicKey in mygo.json. Builds without that key, such as go run,
-// never check in the background. dataDir is MineGo's data directory.
-//
-// Only one MineGo at a time updates the app (holdUpdates). useUpdater
-// returns what the "检查更新" button does: in another one, it says so.
-// Call it before App.Run.
-func useUpdater(api core.API, dataDir string) (check func()) {
-	mygo.App.WhenReady(func() {
-		if v := mygo.Updater.RolledBack(); v != "" {
-			log.Printf("minego: version %s did not start and was undone", v)
-			showMessage(rolledBackMessage(v))
-		}
-	})
-	if !holdUpdates(dataDir) {
-		return func() { showMessage(otherUpdatesMessage) }
+// updateLockFile, in MineGo's data directory, is locked by the MineGo that
+// is replacing the installed version.
+const updateLockFile = "updater.lock"
+
+// startedPath and startedFile are the executable as this process started from it. Taken
+// before main, the latter differs from the file once another version is installed.
+var startedPath, startedFile = statExecutable()
+
+func statExecutable() (string, os.FileInfo) {
+	path, err := os.Executable()
+	if err != nil {
+		return "", nil
 	}
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		path = real
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", nil
+	}
+	return path, info
+}
+
+// selfUpdater is the gui.Updater of the app, on mygo.Updater (ADR 0013). It
+// installs only what is signed with the key of updates.publicKey in
+// mygo.json; builds without that key, such as go run, never update.
+//
+// An installation has the app's files to itself: it holds updateLockFile,
+// starts only when the installed version is still the running one, and stop
+// waits for it to end. So no version is installed twice, which would replace
+// the backup that MyGo goes back to when the new version does not start.
+type selfUpdater struct {
+	lockPath string
+	// exe and started are startedPath and startedFile.
+	exe     string
+	started os.FileInfo
+
+	mu        sync.Mutex
+	stopped   bool
+	cancel    context.CancelFunc // of the installation that runs, if any
+	running   sync.WaitGroup
+	installed bool
+	found     *mygo.Update
+	// held is the lock of a version staged on macOS (install).
+	held *os.File
+}
+
+// newSelfUpdater returns the updater of the app; dataDir is MineGo's data
+// directory.
+func newSelfUpdater(api core.API, dataDir string) *selfUpdater {
 	// The network settings of downloads apply to updates too. Like Core,
 	// this reads them once: a change takes effect at the next launch.
 	if cfg, err := api.Settings(); err != nil {
@@ -38,48 +77,139 @@ func useUpdater(api core.API, dataDir string) (check func()) {
 	} else {
 		updater.SetHTTPClient(client)
 	}
-	mygo.Use(updater.New(updaterOptions()))
-	return updater.CheckForUpdates
+	return &selfUpdater{lockPath: filepath.Join(dataDir, updateLockFile), exe: startedPath, started: startedFile}
 }
 
-// showMessage shows a message dialog without waiting for the answer.
-func showMessage(opts mygo.MessageOptions) {
-	go func() { _, _ = mygo.Dialog.Message(opts) }()
-}
-
-// otherUpdatesMessage answers a check for updates in a MineGo that does not
-// hold the lock of holdUpdates.
-var otherUpdatesMessage = mygo.MessageOptions{
-	Title:   "MineGo Launcher",
-	Message: "另一个 MineGo 正在负责更新",
-	Detail:  "请在那个窗口里检查更新。如果没有别的窗口，请退出正在运行的游戏，再重新打开 MineGo。",
-	Buttons: []string{"好"},
-}
-
-func updaterOptions() updater.Options {
-	return updater.Options{
-		Language: "zh-Hans", // the only language of the interface
-		Strings: map[string]updater.Strings{
-			"zh-Hans": {
-				// Relaunching closes the window, which cancels downloads and
-				// leaves games running (see quit in watch.go).
-				ReadyMessage: "%[1]s %[2]s 已安装，下次打开时生效。现在重新启动会取消正在进行的下载，不会关闭正在运行的游戏。",
-			},
-		},
-		ErrorDetail: func(err error) string {
-			log.Printf("minego: update: %v", err)
-			return "常见原因是连不上 GitHub。可以在“设置”中配置代理并重启 MineGo，或到“更多 → 发布页”查看。没有通过签名校验的更新不会安装，当前版本不受影响。"
-		},
+func (u *selfUpdater) Check(ctx context.Context) (*gui.Release, error) {
+	if u.replaced() {
+		return nil, gui.ErrUpdateReplaced
 	}
+	up, err := mygo.Updater.Check(ctx)
+	if errors.Is(err, mygo.ErrUpdatesDisabled) {
+		return nil, gui.ErrUpdatesDisabled
+	}
+	if err != nil {
+		log.Printf("minego: %v", err)
+		return nil, err
+	}
+	if up == nil {
+		return nil, nil
+	}
+	u.mu.Lock()
+	u.found = up
+	u.mu.Unlock()
+	return &gui.Release{Version: up.Version, Notes: up.Notes}, nil
 }
 
-// rolledBackMessage tells that version, installed by an update, did not
-// start and that the version before it is back.
-func rolledBackMessage(version string) mygo.MessageOptions {
-	return mygo.MessageOptions{
-		Title:   "MineGo Launcher",
-		Message: "已恢复到 " + mygo.App.Version(),
-		Detail:  "新版本 " + version + " 在打开窗口前就退出了，MineGo 已自动换回原来的版本，不会再提示安装它。",
-		Buttons: []string{"好"},
+func (u *selfUpdater) Install(ctx context.Context, progress func(done, total int64)) error {
+	u.mu.Lock()
+	up := u.found
+	u.mu.Unlock()
+	if up == nil {
+		return errors.New("no update was found")
+	}
+	err := u.install(ctx, func(ctx context.Context) error { return up.Install(ctx, progress) })
+	if err != nil {
+		log.Printf("minego: installing %s: %v", up.Version, err)
+	}
+	return err
+}
+
+func (u *selfUpdater) Relaunch()          { mygo.App.Relaunch() }
+func (u *selfUpdater) RolledBack() string { return mygo.Updater.RolledBack() }
+
+// replaced reports whether another version was installed, or on macOS
+// staged by this process, since this process started.
+func (u *selfUpdater) replaced() bool {
+	u.mu.Lock()
+	installed := u.installed
+	u.mu.Unlock()
+	if installed || u.started == nil {
+		return installed
+	}
+	now, err := os.Stat(u.exe)
+	return err != nil || !os.SameFile(u.started, now) || now.Size() != u.started.Size() || !now.ModTime().Equal(u.started.ModTime())
+}
+
+// install runs do, which replaces the installed version, alone and unless
+// stop was called.
+func (u *selfUpdater) install(ctx context.Context, do func(context.Context) error) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	u.mu.Lock()
+	if u.stopped || u.cancel != nil {
+		u.mu.Unlock()
+		return context.Canceled
+	}
+	u.cancel = cancel
+	u.running.Add(1)
+	u.mu.Unlock()
+	defer func() {
+		u.mu.Lock()
+		u.cancel = nil
+		u.mu.Unlock()
+		u.running.Done()
+	}()
+
+	if err := os.MkdirAll(filepath.Dir(u.lockPath), 0o755); err != nil {
+		return err
+	}
+	lock, err := tryLock(u.lockPath)
+	if err != nil {
+		return err
+	}
+	if lock == nil {
+		return gui.ErrUpdateBusy
+	}
+	if u.replaced() {
+		_ = lock.Close()
+		return gui.ErrUpdateReplaced
+	}
+	if runtime.GOOS != "darwin" {
+		removeStaleUpdates(filepath.Dir(u.exe))
+	}
+	if err := do(ctx); err != nil {
+		_ = lock.Close()
+		return err
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.installed = true
+	if runtime.GOOS == "darwin" {
+		// MyGo replaces the bundle once this process has exited: keep the
+		// lock until then. A MineGo started before that finds its
+		// executable replaced.
+		u.held = lock
+		return nil
+	}
+	_ = lock.Close()
+	return nil
+}
+
+// stop refuses further installations, cancels the one that runs and waits
+// for it to end: a download stops, and files being replaced all are.
+func (u *selfUpdater) stop() {
+	u.mu.Lock()
+	u.stopped = true
+	if u.cancel != nil {
+		u.cancel()
+	}
+	u.mu.Unlock()
+	u.running.Wait()
+}
+
+// removeStaleUpdates removes what installations into dir that were cut off,
+// as by a crash, left beside it: MyGo unpacks updates in
+// ".<name>.update-<random>". Only the holder of the lock makes them, but not
+// on macOS, where one may still be used after its process exited.
+func removeStaleUpdates(dir string) {
+	parent, prefix := filepath.Dir(dir), "."+filepath.Base(dir)+".update-"
+	entries, _ := os.ReadDir(parent)
+	for _, e := range entries {
+		if e.IsDir() && strings.HasPrefix(e.Name(), prefix) {
+			if err := os.RemoveAll(filepath.Join(parent, e.Name())); err != nil {
+				log.Printf("minego: removing an unfinished update: %v", err)
+			}
+		}
 	}
 }

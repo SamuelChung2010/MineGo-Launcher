@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// mygo build puts the version's section of CHANGELOG.md in the update window
+// mygo build puts the version's section of CHANGELOG.md in the update notes
 // and fails without one, but only when it signs a release.
 func TestChangelogHasLauncherVersion(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "..", "CHANGELOG.md"))

@@ -21,16 +21,13 @@ func (m *Model) morePage() {
 					ui.Text("MineGo Launcher").Style(cardTitleStyle)
 					ui.Badge(version.Launcher).Style(badgeSuccessStyle)
 				})
-				ui.Text("启动后自动检查新版本。更新说明和安装包在发布页。").Style(captionStyle)
+				ui.Text(m.updateCaption).Style(captionStyle)
 			})
 			// Include prereleases, which the updater and GitHub's /latest skip.
 			button("发布页").OnClick(func() { ui.Current().OpenURL(repositoryURL + "/releases") })
-			primary("检查更新").OnClick(func() {
-				if m.checkForUpdates != nil {
-					m.checkForUpdates()
-				}
-			})
+			m.updateButton()
 		})
+		m.updateDetails()
 		ui.Row().Style(pageHeaderRowStyle).Children(func() {
 			listIcon(iconBranch)
 			ui.Column().Style(flexStyle, s.Gap(sp4)).Children(func() {

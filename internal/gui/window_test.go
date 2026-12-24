@@ -135,8 +135,6 @@ func TestLaunchSidebarAndBottomActivity(t *testing.T) {
 
 func TestMoreFollowsSettingsAndLinksToReleases(t *testing.T) {
 	m := NewModel(nil)
-	checks := 0
-	m.SetCheckForUpdates(func() { checks++ })
 	tt := ui.NewTester(func() { m.WindowView(func() {}, func() {}) }, 780, 520)
 	t.Cleanup(tt.Close)
 	for _, label := range []string{"设置", "更多"} {
@@ -153,13 +151,10 @@ func TestMoreFollowsSettingsAndLinksToReleases(t *testing.T) {
 	if !tt.HasExactText(version.Launcher) || !tt.HasText("GitHub 仓库") {
 		t.Fatalf("missing version or repository: %q", tt.Texts())
 	}
-	for _, label := range []string{"打开仓库", "发布页", "检查更新"} {
+	for _, label := range []string{"打开仓库", "发布页"} {
 		if err := tt.Click(label); err != nil {
 			t.Fatal(err)
 		}
-	}
-	if checks != 1 {
-		t.Errorf("检查更新 checked %d times, want 1", checks)
 	}
 	const repo = "https://github.com/SamuelChung2010/MineGo-Launcher"
 	if got := tt.OpenedURLs(); !slices.Equal(got, []string{repo, repo + "/releases"}) {
