@@ -250,6 +250,11 @@ func TestStartAndHandoff(t *testing.T) {
 			if err := runHandoff([]string{"12", "-note", "continue"}); err != nil {
 				t.Fatal(err)
 			}
+			t.Setenv("TEST_FAIL", "1")
+			if err := assign12(); err == nil || !strings.Contains(err.Error(), "labels updated but comment failed") {
+				t.Fatal(err)
+			}
+			t.Setenv("TEST_FAIL", "")
 			if err := assign12(); err != nil {
 				t.Fatal(err)
 			}
@@ -289,5 +294,21 @@ func TestCleanupKeepsLabels(t *testing.T) {
 	got, err := viewIssue(".", 12)
 	if err != nil || !slices.Equal(got.labelNames(), []string{"status:done", "agent:claude", "machine:m1", "area:infra", "shared-contract"}) {
 		t.Fatalf("%+v %v", got, err)
+	}
+}
+
+func TestAssignmentChangedDependencies(t *testing.T) {
+	assignmentRepo(t)
+	seedTask(t, "backlog", "")
+	before, err := viewIssue(".", 12)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedTask(t, "backlog", "### 前置依赖\n#88")
+	if err := setStatus(".", before, "assigned", "agent:codex", "machine:m2"); err == nil || !strings.Contains(err.Error(), "changed") {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat("writes"); !os.IsNotExist(err) {
+		t.Fatal("unexpected writes", err)
 	}
 }

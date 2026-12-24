@@ -202,7 +202,14 @@ func setStatus(dir string, i *Issue, status string, add ...string) error {
 	if err != nil {
 		return err
 	}
-	if current.labelWith("status") != i.labelWith("status") || (i.State != "" && (current.State != i.State || current.labelWith("agent") != i.labelWith("agent") || current.labelWith("machine") != i.labelWith("machine"))) {
+	changed := current.labelWith("status") != i.labelWith("status")
+	if i.State != "" {
+		changed = changed || current.State != i.State ||
+			current.labelWith("agent") != i.labelWith("agent") ||
+			current.labelWith("machine") != i.labelWith("machine") ||
+			!slices.Equal(dependencies(current.Body), dependencies(i.Body))
+	}
+	if changed {
 		return fmt.Errorf("#%d changed; check its assignment and retry", i.Number)
 	}
 	labels := append([]string{"status:" + status}, add...)
