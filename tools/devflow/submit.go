@@ -62,6 +62,17 @@ func checkSubmission(n int) (submission, error) {
 	if err != nil {
 		return s, err
 	}
+	for _, family := range []string{"status:", "agent:", "machine:"} {
+		count := 0
+		for _, label := range is.labelNames() {
+			if strings.HasPrefix(label, family) {
+				count++
+			}
+		}
+		if count != 1 {
+			return s, fmt.Errorf("#%d needs exactly one %s label", n, family)
+		}
+	}
 	if is.State != "OPEN" || !is.has("status:in-progress") || !is.has("agent:"+s.agent) || !is.has("machine:"+s.machine) {
 		return s, fmt.Errorf("#%d is not in progress for %s on %s", n, s.agent, s.machine)
 	}
@@ -228,6 +239,17 @@ func runSubmit(args []string) error {
 		return fmt.Errorf("push failed; PR untouched: %w", err)
 	}
 	fmt.Printf("pushed %s to origin/%s\n", s.sha, s.branch)
+	// A push can take long enough for someone to edit the review record
+	// or open a PR. Recheck the fields we depend on before any GitHub write.
+	if len(fields) > 0 || ready {
+		latest, err := prsForBranch(s.root, s.branch)
+		if err != nil {
+			return fmt.Errorf("push succeeded; recheck PR before retrying: %w", err)
+		}
+		if len(latest) != len(prs) || (len(latest) == 1 && !sameSubmitPR(pr, latest[0])) {
+			return errors.New("push succeeded; PR changed during push, review it and rerun submit")
+		}
+	}
 	number := pr.Number
 	if len(fields) > 0 {
 		number, err = writePR(s.root, number, fields)
@@ -243,4 +265,10 @@ func runSubmit(args []string) error {
 		fmt.Printf("PR #%d ready for review\n", number)
 	}
 	return nil
+}
+
+// A new head SHA and timestamp are expected after pushing.
+func sameSubmitPR(a, b PR) bool {
+	return a.Number == b.Number && a.HeadRefName == b.HeadRefName && a.State == b.State &&
+		a.IsDraft == b.IsDraft && a.Title == b.Title && a.Body == b.Body
 }

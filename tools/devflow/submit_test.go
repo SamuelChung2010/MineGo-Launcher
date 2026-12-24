@@ -45,6 +45,13 @@ func mockSubmit(dir string, args []string) error {
 			return nil
 		}
 		switch os.Getenv("TEST_PR_STATE") {
+		case "edited":
+			marker := filepath.Join(dir, "read")
+			if _, err := os.Stat(marker); err == nil {
+				pr["body"] = "review changed"
+			} else if err := os.WriteFile(marker, nil, 0600); err != nil {
+				return err
+			}
 		case "closed":
 			pr["state"] = "closed"
 		case "multiple":
@@ -211,6 +218,11 @@ func TestSubmitDraft(t *testing.T) {
 	if err := os.WriteFile(path, data, 0600); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("TEST_PR_STATE", "edited")
+	if err := runSubmit([]string{"12"}); err == nil || !strings.Contains(err.Error(), "PR changed") {
+		t.Fatal(err)
+	}
+	t.Setenv("TEST_PR_STATE", "")
 	if err := runSubmit([]string{"12", "-title", "updated"}); err != nil {
 		t.Fatal(err)
 	}
