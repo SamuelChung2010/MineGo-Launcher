@@ -126,6 +126,30 @@ gh pr ready                                           # 完成：按模板填写
 开始（`devflow start` 自动完成）：确认已指派 → 检查本机分支与工作树 → fetch → 从 `origin/main` 建分支与工作树 →
 `git worktree lock`（原因写任务号、Agent、机器）→ 推送分支（另一台机器从此能看到这个任务已被认领）→ Issue 写开始记录、改为 In Progress。
 
+### 自动回收试点
+
+成功执行 `start`、`assign` 后自动检查，也可从主 clone 运行 `go run ./tools/devflow cleanup -auto`。
+默认只报告。检查失败不改变派单或开工结果。每次最多回收一个任务，只动本机，不删远程分支、不写 GitHub。
+查看主 clone 的 `.devflow/cleanup.log`，按任务号、PR 号、提交、时间、耗时、目录是否丢失和结果排查。
+PR=0 表示尚未确认 PR。某项失败会继续检查其他任务。
+
+在 Windows 主 clone 用 PowerShell 设置本机开关，文件内容为单独一行 `on` 才启用。macOS 和 Linux 保持只报告。
+
+```powershell
+New-Item -ItemType Directory -Force .devflow | Out-Null
+Set-Content .devflow/cleanup-auto on -Encoding ascii
+go run ./tools/devflow cleanup -auto
+Set-Content .devflow/cleanup-auto off -Encoding ascii
+```
+
+仅考虑新版 start 在默认目录创建并登记的工作树。旧记录、接管、外部路径、符号链接、目录联接和归属不明的锁均保留。
+Issue 须关闭且为 `status:done`，同任务号没有打开的 PR，分支尖端与合入 main 超过 24 小时的 PR head 完全一致。
+工作树不得有暂存、未暂存、未跟踪、忽略文件或进行中的 Git 操作。目录丢失时仍核验登记、锁、索引和提交。
+删除前复核，目录存在时先用 Git 改名探测占用，失败时尝试恢复路径和锁。若恢复也失败，按日志核对路径。
+改名不能发现所有编辑器里的未保存文本，离开前先保存、提交并推送。
+
+### 手动回收
+
 结束（`devflow cleanup` 自动检查）：
 
 1. PR 已合并（取消的任务：PR 已关闭且 Issue 为 `status:cancelled`）。

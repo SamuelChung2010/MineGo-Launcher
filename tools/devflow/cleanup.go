@@ -405,6 +405,9 @@ func inspect(main string, n int, w Worktree) (candidate, error) {
 	}
 	c.missing = missing
 	if !missing {
+		if info, err := os.Lstat(filepath.Join(w.Path, ".git")); err != nil || !info.Mode().IsRegular() {
+			return c, fmt.Errorf("missing or indirect .git file")
+		}
 		if err := plainDir(w.Path); err != nil {
 			return c, err
 		}
@@ -458,7 +461,7 @@ func inspect(main string, n int, w Worktree) (candidate, error) {
 }
 
 func (c candidate) checkLocal(main string) error {
-	for _, name := range []string{"MERGE_HEAD", "AUTO_MERGE", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "BISECT_START", "rebase-merge", "rebase-apply", "sequencer", "index.lock", "HEAD.lock", "MERGE_AUTOSTASH"} {
+	for _, name := range []string{"MERGE_HEAD", "AUTO_MERGE", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "BISECT_START", "rebase-merge", "rebase-apply", "sequencer", "index.lock", "HEAD.lock", "MERGE_AUTOSTASH", "SQUASH_MSG", "BISECT_LOG", "rebase-merge.lock"} {
 		if gone, err := absent(filepath.Join(c.admin, name)); err != nil || !gone {
 			return fmt.Errorf("Git operation or inaccessible marker: %s", name)
 		}
@@ -471,6 +474,17 @@ func (c candidate) checkLocal(main string) error {
 		return fmt.Errorf("branch changed")
 	}
 	if c.missing {
+		// A missing checkout can still have unique staged changes in its index.
+		if gone, err := absent(filepath.Join(c.admin, "index")); err != nil || gone {
+			return fmt.Errorf("missing or inaccessible index")
+		}
+		staged, err := git(main, "--git-dir="+c.admin, "--work-tree="+main, "diff-index", "--cached", "--name-only", c.HEAD, "--")
+		if err != nil {
+			return err
+		}
+		if staged != "" {
+			return fmt.Errorf("missing checkout has staged changes")
+		}
 		if gone, err := absent(c.Path); err != nil || !gone {
 			return fmt.Errorf("missing directory changed")
 		}
@@ -556,13 +570,26 @@ func autoCleanup(main string) error {
 	if err := plainDir(dir); err != nil {
 		return err
 	}
-	log, err := os.OpenFile(filepath.Join(dir, "cleanup.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	logPath := filepath.Join(dir, "cleanup.log")
+	if info, e := os.Lstat(logPath); !os.IsNotExist(e) && (e != nil || !info.Mode().IsRegular()) {
+		return fmt.Errorf("unsafe cleanup log")
+	}
+	log, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}
 	defer log.Close()
 	enabled := func() bool {
-		b, err := os.ReadFile(filepath.Join(dir, "cleanup-auto"))
+		path := filepath.Join(dir, "cleanup-auto")
+		info, e := os.Lstat(path)
+		if e != nil || !info.Mode().IsRegular() {
+			return false
+		}
+		tracked, e := git(main, "ls-files", "--", ".devflow/cleanup-auto")
+		if e != nil || tracked != "" {
+			return false
+		}
+		b, err := os.ReadFile(path)
 		return runtime.GOOS == "windows" && err == nil && strings.TrimSpace(string(b)) == "on"
 	}
 	trees, err := listWorktrees(main)
