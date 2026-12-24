@@ -4,9 +4,9 @@
   { "name": "status:assigned", "color": "bfdadc", "description": "Coordinator chose an agent and a machine; work not started." },
   { "name": "status:in-progress", "color": "0e8a16", "description": "Owner works in the task worktree (devflow start)." },
   { "name": "status:review", "color": "1d76db", "description": "PR ready for review (set by the Task status workflow)." },
-  { "name": "status:merged", "color": "5319e7", "description": "PR merged; worktree and branch cleanup pending." },
-  { "name": "status:cleanup", "color": "d4c5f9", "description": "devflow cleanup is removing the worktree and branches." },
-  { "name": "status:done", "color": "6f42c1", "description": "Merged and cleaned up; issue closed." },
+  { "name": "status:merged", "color": "5319e7", "description": "Legacy: PR merged; worktree and branch cleanup pending." },
+  { "name": "status:cleanup", "color": "d4c5f9", "description": "Legacy: devflow cleanup is removing the worktree and branches." },
+  { "name": "status:done", "color": "6f42c1", "description": "Final PR merged; issue closed (local cleanup runs separately)." },
   { "name": "status:blocked", "color": "b60205", "description": "Cannot proceed: see the latest comment for what it waits on." },
   { "name": "status:paused", "color": "fbca04", "description": "Handed off or stopped; branch pushed; waits for reassignment." },
   { "name": "status:cancelled", "color": "000000", "description": "Will not be done; PR closed; cleanup removes the branch." },
@@ -37,5 +37,6 @@
   { "name": "type:task", "color": "e6e6e6", "description": "A unit of development work" },
   { "name": "type:bug", "color": "d73a4a", "description": "Something does not work" },
   { "name": "shared-contract", "color": "ff7619", "description": "Changes a shared contract (core API, go.mod, CI): coordinator approves first" },
-  { "name": "needs-real-machine", "color": "fef2c0", "description": "Acceptance needs a real GUI or Minecraft run (L3)" }
+  { "name": "needs-real-machine", "color": "fef2c0", "description": "Acceptance needs a real GUI or Minecraft run (L3)" },
+  { "name": "keep-open", "color": "fbca04", "description": "Keep the issue open after a PR merges (multi-stage delivery or release)" }
 ]

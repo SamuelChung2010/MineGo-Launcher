@@ -12,12 +12,16 @@ import (
 	"time"
 )
 
+const kindDeliveredPendingCleanup = "delivered, pending cleanup"
+
 // problem is something `status` wants a person or agent to act on.
 type problem struct {
 	kind   string
 	detail string
 	fix    string
 }
+
+func isDeliveredProblem(p problem) bool { return p.kind == kindDeliveredPendingCleanup }
 
 // runStatus inventories worktrees, task branches, issues and pull requests,
 // and lists problems with the fix for each. It changes nothing (except
@@ -96,11 +100,17 @@ func runStatus(args []string) error {
 			if dirty, _ := dirtyFiles(w.Path); len(dirty) > 0 {
 				state = append(state, fmt.Sprintf("dirty(%d)", len(dirty)))
 			}
-			state = append(state, branchState(main, w.Branch, *days, &problems)...)
+			var bp []problem
+			state = append(state, branchState(main, w.Branch, *days, &bp)...)
 			if i := issue(n); i != nil {
 				state = append(state, "issue:"+strings.ToLower(i.State)+"/"+orDash(i.labelWith("status")))
-				problems = append(problems, issueProblems(main, i, w.Branch, true)...)
+				ip := issueProblems(main, i, w.Branch, true)
+				if slices.ContainsFunc(ip, isDeliveredProblem) {
+					bp = filterDeliveredBranchNoise(bp)
+				}
+				problems = append(problems, ip...)
 			}
+			problems = append(problems, bp...)
 		}
 		if w.Locked {
 			state = append(state, "locked")
@@ -122,8 +132,24 @@ func runStatus(args []string) error {
 		if inWT(b) {
 			continue
 		}
-		st := branchState(main, b, *days, &problems)
-		problems = append(problems, problem{"branch without worktree", b, "resume it in a worktree (devflow start -resume) or clean it up (devflow cleanup)"})
+		var bp []problem
+		st := branchState(main, b, *days, &bp)
+		delivered := false
+		if n, _, ok := parseTaskBranch(b); ok {
+			if i := issue(n); i != nil {
+				st = append(st, "issue:"+strings.ToLower(i.State)+"/"+orDash(i.labelWith("status")))
+				ip := issueProblems(main, i, b, true)
+				delivered = slices.ContainsFunc(ip, isDeliveredProblem)
+				if delivered {
+					bp = filterDeliveredBranchNoise(bp)
+				}
+				problems = append(problems, ip...)
+			}
+		}
+		problems = append(problems, bp...)
+		if !delivered {
+			problems = append(problems, problem{"branch without worktree", b, "resume it in a worktree (devflow start -resume) or clean it up (devflow cleanup)"})
+		}
 		fmt.Fprintf(tw, "%s\tlocal\t%s\n", b, strings.Join(st, " "))
 	}
 	for _, b := range rbs {
@@ -155,11 +181,48 @@ func runStatus(args []string) error {
 		fmt.Println("No problems found.")
 		return nil
 	}
-	fmt.Printf("%d problem(s):\n", len(problems))
-	for _, p := range problems {
-		fmt.Printf("- [%s] %s\n    fix: %s\n", p.kind, p.detail, p.fix)
+	delivered, manual := splitProblems(problems)
+	if len(delivered) > 0 {
+		fmt.Printf("%d delivered, pending local cleanup:\n", len(delivered))
+		for _, p := range delivered {
+			fmt.Printf("- [%s] %s\n    fix: %s\n", p.kind, p.detail, p.fix)
+		}
+	}
+	if len(manual) > 0 {
+		if len(delivered) > 0 {
+			fmt.Println()
+		}
+		fmt.Printf("%d need(s) manual check:\n", len(manual))
+		for _, p := range manual {
+			fmt.Printf("- [%s] %s\n    fix: %s\n", p.kind, p.detail, p.fix)
+		}
 	}
 	return nil
+}
+
+func splitProblems(problems []problem) (delivered, manual []problem) {
+	for _, p := range problems {
+		if isDeliveredProblem(p) {
+			delivered = append(delivered, p)
+		} else {
+			manual = append(manual, p)
+		}
+	}
+	return delivered, manual
+}
+
+// filterDeliveredBranchNoise drops "not pushed" and "stale branch" findings
+// for already-delivered tasks whose remote branch GitHub deletes on merge,
+// while preserving "unpushed commits" so local-only work is never hidden.
+func filterDeliveredBranchNoise(ps []problem) []problem {
+	var out []problem
+	for _, p := range ps {
+		if p.kind == "not pushed" || p.kind == "stale branch" {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
 }
 
 // branchState describes a local branch against origin and flags stale work.
@@ -193,19 +256,39 @@ func branchState(main, b string, days int, problems *[]problem) []string {
 
 // issueProblems checks a task's issue against its branch.
 func issueProblems(main string, i *Issue, branch string, local bool) []problem {
+	prs, _ := prsForBranch(main, branch)
+	return classifyIssueBranch(i, branch, prs, local, machineID(main))
+}
+
+// classifyIssueBranch distinguishes delivered tasks waiting only for local
+// cleanup from mismatches that need manual checking.
+func classifyIssueBranch(i *Issue, branch string, prs []PR, local bool, thisMachine string) []problem {
 	var ps []problem
 	st := i.labelWith("status")
-	prs, _ := prsForBranch(main, branch)
 	merged := slices.ContainsFunc(prs, func(p PR) bool { return p.State == "MERGED" })
 	switch {
 	case merged && local:
-		ps = append(ps, problem{"merged, needs cleanup", fmt.Sprintf("#%d %s", i.Number, branch), "go run ./tools/devflow cleanup " + strconv.Itoa(i.Number) + " -apply"})
+		switch {
+		case i.State == "CLOSED" && (st == "done" || st == "merged" || st == "cleanup"):
+			ps = append(ps, problem{kindDeliveredPendingCleanup, fmt.Sprintf("#%d %s", i.Number, branch), "go run ./tools/devflow cleanup " + strconv.Itoa(i.Number) + " -apply"})
+		case i.State == "OPEN" && (st == "merged" || st == "cleanup"):
+			// Legacy pre-#124 task: merged on main, awaiting local cleanup.
+			ps = append(ps, problem{kindDeliveredPendingCleanup, fmt.Sprintf("#%d %s (legacy status:%s)", i.Number, branch, st), "go run ./tools/devflow cleanup " + strconv.Itoa(i.Number) + " -apply"})
+		case i.State == "OPEN" && (st == "blocked" || st == "cancelled"):
+			ps = append(ps, problem{"needs manual check", fmt.Sprintf("#%d %s merged while issue is open (status:%s)", i.Number, branch, st), "coordinator checks whether the merge was expected"})
+		case i.State == "OPEN" && i.has("keep-open"):
+			ps = append(ps, problem{"needs manual check", fmt.Sprintf("#%d %s merged while issue is open (keep-open)", i.Number, branch), "remove this merged branch with devflow cleanup " + strconv.Itoa(i.Number) + " -apply; issue stays open"})
+		case i.State == "OPEN":
+			ps = append(ps, problem{"needs manual check", fmt.Sprintf("#%d %s merged while issue is still open (status:%s)", i.Number, branch, orDash(st)), "check whether another PR is open, keep-open is needed, or Task status workflow needs re-run"})
+		default:
+			ps = append(ps, problem{"needs manual check", fmt.Sprintf("#%d %s merged while closed issue is status:%s", i.Number, branch, orDash(st)), "coordinator checks the issue's final label"})
+		}
 	case i.State == "CLOSED" && !merged:
 		ps = append(ps, problem{"closed issue, live branch", fmt.Sprintf("#%d is closed but %s exists", i.Number, branch), "if the work is cancelled: close its PR, then devflow cleanup"})
 	case st == "backlog" || st == "ready":
 		ps = append(ps, problem{"work before assignment", fmt.Sprintf("#%d is status:%s but %s exists", i.Number, st, branch), "the coordinator assigns first (devflow assign); ask who started it"})
 	}
-	if local && i.labelWith("machine") != "" && i.labelWith("machine") != machineID(main) {
+	if local && i.labelWith("machine") != "" && i.labelWith("machine") != thisMachine {
 		ps = append(ps, problem{"wrong machine", fmt.Sprintf("#%d belongs to machine:%s, but its worktree is here", i.Number, i.labelWith("machine")), "hand off or ask the coordinator; one writer per task"})
 	}
 	return ps
