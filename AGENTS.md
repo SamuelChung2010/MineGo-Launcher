@@ -3,6 +3,16 @@
 适用于 Claude、Codex、Antigravity、MiniMax 以及参与开发的人。本文件是规则的唯一来源；
 `CLAUDE.md` 只引用本文件。与任务 Issue 冲突时，以本文件为准并在 Issue 中提出。
 
+## 日常操作速查
+
+1. 按 §0 读完任务与评论。核对 `status:assigned`、`agent:` 和 `machine:`，设置 `MINEGO_AGENT`，用 `devflow start` 开工。
+   已有工具工作树时立即用 `-adopt` 登记。主 clone 保持在 main，只在自己的任务工作树写入。
+2. 只改 Issue 允许的文件。共享契约先取得协调者在 Issue 中的同意，PR 加 `shared-contract`。受阻按 §10 报告。
+3. 按 Issue 测试，如实记录验证级别。每完成一步和停下前都要提交、推送。用 `devflow submit` 提交 PR，
+   长任务首次提交后先加 `-draft`，完成时去掉。命令和示例见 [WORKFLOW §4](docs/WORKFLOW.md#4-开发任务负责人)。
+4. 禁止泄露凭据、强推、改写已推送历史或丢弃未保存成果（§4、§9）。开发 Agent 不合并 PR。
+   按 §6 留独立审查记录，每次合并须经项目负责人批准。
+
 ## 0. 开工前先读（新会话、上下文压缩后、跨机器接手时都按这个顺序）
 
 1. 本文件。
@@ -41,30 +51,28 @@ MyGo v1.0.0-beta.15 原生 UI（锁定版本，升级须项目负责人批准并
 ## 3. 任务与写入权
 
 - **一个任务 = 一个 Issue = 一个分支 `task/NNN-slug` = 一个工作树 = 一个写入负责人。** NNN 是 Issue 编号补零到三位。
-- 只做 `status:assigned` 且标签指派给你（`agent:` 与 `machine:` 都匹配）的任务。用
-  `go run ./tools/devflow start <issue>` 开始（设置好 MINEGO_AGENT 和机器 ID，首次默认短名 `work`，可用 `-slug <slug>` 指定）：它检查指派、从最新的 `origin/main`
-  建分支和工作树、锁定工作树、推送分支占位、在 Issue 写开始记录。不要手工 `git worktree add`。
-- Agent 工具自己建了隔离工作树（Claude Code 的 `.claude/worktrees/`、Codex 的 `$CODEX_HOME/worktrees`）时，
-  用 `devflow start <issue> -adopt <路径>` 登记并复用它，不要再建第二个。
+- 只做 `status:assigned` 且 `agent:` 与 `machine:` 都匹配的任务。`devflow start` 检查指派，从最新的 `origin/main`
+  建分支和工作树、锁定工作树、推送分支占位、在 Issue 写开始记录。禁止手工 `git worktree add`。
+- Agent 工具自建的隔离工作树须用 `start -adopt` 登记并复用，不要再建第二个（§11）。
 - 别的 Agent 可以审查、提建议（在 PR 或 Issue 评论），**不得写入**你的任务分支或工作树。
 - 两台机器各自维护独立 clone，只通过 GitHub 同步。不要复制、共享或同步正在使用的工作树或 `.git` 目录。
 - 主 clone 永远停在 `main`，只用于 fetch、运行 devflow、开新工作树。不在 `main` 上提交。
-- 迁移任务（换 Agent 或换机器）：原负责人先 `devflow handoff <issue> -note "..."`（要求已提交、已推送，
-  然后移除本机工作树）；协调者重新指派后，新负责人 `devflow start <issue> -resume`。交接完成前新负责人不得写入。
+- 迁移任务（换 Agent 或换机器）：原负责人先用 `devflow handoff` 留交接说明（要求已提交、已推送，
+  然后移除本机工作树）；协调者重新指派后，新负责人用 `start -resume` 接手。交接完成前新负责人不得写入。
 - 停下前、上下文快用完前、每完成一个可工作的步骤后：提交并 `git push`。没推送的成果对另一台机器不存在。
 
 ## 4. Git 规则
 
-- 提交信息：`<范围>: <做了什么> (#NNN)`，例如 `download: verify size before rename (#12)`，英文、祈使句、≤72 字符。
+- 提交信息：`<范围>: <做了什么> (#NNN)`，英文、祈使句、≤72 字符。
   正文写原因。末尾加两行 trailer：`Agent: codex`、`Machine: m2`。
 - PR 标题：`#NNN: <结果>`。正文用模板，写 `Refs #NNN`（**不用** Closes/Fixes：任务在清理后才关闭）。
-- 第一次提交后就开 **draft PR**（`gh pr create --draft`），让协调者看到进度；完成后 `gh pr ready`。草稿不跑 CI。
+- 短任务可直接开正式 PR。长任务第一次提交后就开草稿，让协调者看到进度，完成后转正式。草稿跳过主要 CI。
 - 合并一律 **Squash Merge**，由集成负责人或项目负责人执行。合并后远程分支自动删除，本地用 `devflow cleanup` 回收。
 - **禁止**（除非项目负责人在 Issue 中明确批准）：force push（含 `--force-with-lease`）、改写已推送历史
   （rebase/amend 已推送的提交）、直接推送 `main`、`git reset --hard`/`git clean -fdx`/`git checkout -- .`
   丢弃别人的或未保存的成果、`git worktree remove --force`、手工 `git branch -D`（devflow cleanup 在确认
   PR 已合并且本地无多余提交后才会删除）、批量删除分支或工作树。
-- 需要 main 的新改动：`git fetch origin && git merge origin/main`（在任务分支上合并，不要 rebase 已推送的分支）。
+- 需要 main 的新改动时先 fetch，再把 `origin/main` 合并进任务分支，不要 rebase 已推送的分支。
 
 ## 5. 共享契约与协调
 
@@ -92,7 +100,9 @@ MyGo v1.0.0-beta.15 原生 UI（锁定版本，升级须项目负责人批准并
 
 多个 Agent 共用一个 GitHub 账号时，GitHub 的 “Approve” 不能代表独立审查（GitHub 也不允许作者批准自己的 PR）。
 以 PR 中“审查记录”一节为准：写明审核 Agent、检查范围、结论；由项目负责人或集成负责人最终确认合并。
-共享契约的改动、安全相关改动（凭据、令牌、下载校验、进程启动）必须有独立审查记录。
+纯文档 PR 可免独立审核。代码、依赖、CI、安全说明及安全相关改动（凭据、令牌、下载校验、进程启动）
+须由另一位 Agent 独立审查并留记录。共享契约仍须协调者事先同意，涉及共享契约的非纯文档改动和
+#123 至 #127 的每个 PR 都必须有独立审查记录。每次合并须经项目负责人批准。
 
 ## 7. 代码规范
 
