@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 
 	"github.com/SamuelChung2010/MineGo/internal/gui"
@@ -131,13 +130,6 @@ func TestOneInstallationForTwoMineGos(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if first.held != nil { // macOS: the first one exits
-		if runtime.GOOS != "darwin" {
-			t.Error("the lock is held after the installation")
-		}
-		_ = first.held.Close()
-		first.held = nil
-	}
 	if err := second.install(context.Background(), never); !errors.Is(err, gui.ErrUpdateReplaced) {
 		t.Errorf("second install after the first = %v, want replaced", err)
 	}
@@ -166,9 +158,6 @@ func TestFailedInstallationCanBeRetried(t *testing.T) {
 }
 
 func TestInstallationRemovesStaleUpdates(t *testing.T) {
-	if runtime.GOOS == "darwin" {
-		t.Skip("kept on macOS, where MyGo may still use them")
-	}
 	in := newTestInstall(t)
 	parent := filepath.Dir(in.dir)
 	stale, other := filepath.Join(parent, ".MineGo Launcher.update-1"), filepath.Join(parent, ".Other.update-1")

@@ -54,6 +54,9 @@ type selfUpdater struct {
 	// exe and started are startedPath and startedFile.
 	exe     string
 	started os.FileInfo
+	// staged is set on macOS: MyGo leaves a new version to a helper process,
+	// which puts it in place once this process has exited.
+	staged bool
 
 	mu        sync.Mutex
 	stopped   bool
@@ -61,7 +64,7 @@ type selfUpdater struct {
 	running   sync.WaitGroup
 	installed bool
 	found     *mygo.Update
-	// held is the lock of a version staged on macOS (install).
+	// held is the lock of a staged version (install).
 	held *os.File
 }
 
@@ -77,7 +80,7 @@ func newSelfUpdater(api core.API, dataDir string) *selfUpdater {
 	} else {
 		updater.SetHTTPClient(client)
 	}
-	return &selfUpdater{lockPath: filepath.Join(dataDir, updateLockFile), exe: startedPath, started: startedFile}
+	return &selfUpdater{lockPath: filepath.Join(dataDir, updateLockFile), exe: startedPath, started: startedFile, staged: runtime.GOOS == "darwin"}
 }
 
 func (u *selfUpdater) Check(ctx context.Context) (*gui.Release, error) {
@@ -165,20 +168,28 @@ func (u *selfUpdater) install(ctx context.Context, do func(context.Context) erro
 		_ = lock.Close()
 		return gui.ErrUpdateReplaced
 	}
-	if runtime.GOOS != "darwin" {
+	unshare := func() {}
+	if u.staged {
+		// The helper starts within do and takes over the lock: it is free
+		// once both this process and the helper have ended, with the new
+		// version in place.
+		if unshare, err = shareLock(lock); err != nil {
+			_ = lock.Close()
+			return err
+		}
+	} else {
 		removeStaleUpdates(filepath.Dir(u.exe))
 	}
-	if err := do(ctx); err != nil {
+	err = do(ctx)
+	unshare()
+	if err != nil {
 		_ = lock.Close()
 		return err
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.installed = true
-	if runtime.GOOS == "darwin" {
-		// MyGo replaces the bundle once this process has exited: keep the
-		// lock until then. A MineGo started before that finds its
-		// executable replaced.
+	if u.staged {
 		u.held = lock
 		return nil
 	}
@@ -200,8 +211,7 @@ func (u *selfUpdater) stop() {
 
 // removeStaleUpdates removes what installations into dir that were cut off,
 // as by a crash, left beside it: MyGo unpacks updates in
-// ".<name>.update-<random>". Only the holder of the lock makes them, but not
-// on macOS, where one may still be used after its process exited.
+// ".<name>.update-<random>". Only the holder of the lock makes them.
 func removeStaleUpdates(dir string) {
 	parent, prefix := filepath.Dir(dir), "."+filepath.Base(dir)+".update-"
 	entries, _ := os.ReadDir(parent)

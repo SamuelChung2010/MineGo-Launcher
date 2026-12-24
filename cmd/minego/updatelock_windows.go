@@ -27,3 +27,6 @@ func tryLock(path string) (*os.File, error) {
 	}
 	return os.NewFile(uintptr(h), path), nil
 }
+
+// shareLock is for macOS alone (selfUpdater.staged).
+func shareLock(*os.File) (unshare func(), err error) { return nil, errors.ErrUnsupported }
