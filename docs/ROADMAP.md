@@ -118,4 +118,4 @@ P0（缺一项就不发布）：
 - 微软登录（B9、C4、T07/T08），凭据存 `mygo.Secrets`；Alpha 只有界面占位。
 - CurseForge 官方 API（需要 API Key），作为 MCIM 之外的来源（ADR 0009）。
 - Temurin 提供者；macOS、Linux、ARM64 实机验证（F01–F03）。
-- 自动更新、单实例、托盘。
+- 自动更新（ADR 0013）、单实例、托盘。

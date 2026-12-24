@@ -31,6 +31,7 @@ import (
 	"github.com/SamuelChung2010/MineGo/internal/mygoadapter"
 	"github.com/SamuelChung2010/MineGo/internal/version"
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/updater"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -51,6 +52,8 @@ func main() {
 
 	m := gui.NewModel(api)
 	m.SetDefaultGameRoot(gameRoot)
+	useUpdater(api)
+	m.SetCheckForUpdates(updater.CheckForUpdates)
 	mygo.App.WhenReady(func() {
 		var win *mygo.Window
 		win = mygo.NewWindow(mygo.WindowOptions{
@@ -77,6 +80,7 @@ func main() {
 		m.RefreshAsync(ctx, win.Update)
 		win.OnClosed(func() {
 			cancel()
+			mygo.App.Quit() // an open update window must not keep MineGo running
 		})
 	})
 	if err := mygo.App.Run(); err != nil {

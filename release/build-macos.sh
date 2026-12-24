@@ -10,6 +10,9 @@
 # CGO_ENABLED=0 and -tags=mygo_nowebview, then writes the .dmg and
 # SHA256SUMS-macos.txt to dist/macos-arm64. The app is signed ad hoc only and
 # not notarized. It creates no GitHub Release and pushes no tag.
+#
+# It also signs the auto-update files (ADR 0013) with the key in
+# MYGO_UPDATER_PRIVATE_KEY, or else in the file `go tool mygo keygen` writes.
 set -euo pipefail
 
 if [ "$(uname -s)" != "Darwin" ]; then
@@ -18,6 +21,16 @@ if [ "$(uname -s)" != "Darwin" ]; then
 fi
 cd "$(git rev-parse --show-toplevel)"
 echo "Building $(git rev-parse --short HEAD)"
+
+key_file="$HOME/Library/Application Support/mygo/update-keys/mygo-update.key"
+if [ -z "${MYGO_UPDATER_PRIVATE_KEY:-}" ]; then
+  if [ ! -f "$key_file" ]; then
+    echo "build-macos.sh: no update signing key: set MYGO_UPDATER_PRIVATE_KEY or put it in $key_file (ADR 0013)" >&2
+    exit 1
+  fi
+  MYGO_UPDATER_PRIVATE_KEY=$(cat "$key_file")
+fi
+export MYGO_UPDATER_PRIVATE_KEY
 
 licenses=resources/third-party-licenses
 rm -rf "$licenses" build/darwin-arm64 dist/macos-arm64
@@ -49,11 +62,20 @@ echo "Collected Go stdlib LICENSE and $count third-party module licence(s)"
 
 CGO_ENABLED=0 GOFLAGS=-tags=mygo_nowebview go tool mygo build -platform darwin/arm64
 
+# mygo build writes the update files only with "updates" in mygo.json.
+if [ ! -f build/darwin-arm64/update-darwin-arm64.json ]; then
+  echo 'build-macos.sh: no update files were built: mygo.json needs "updates" (ADR 0013)' >&2
+  exit 1
+fi
+
 mkdir -p dist/macos-arm64
-cp build/darwin-arm64/*.dmg LICENSE THIRD_PARTY_NOTICES.md dist/macos-arm64/
+cp build/darwin-arm64/*.dmg build/darwin-arm64/*-darwin-arm64.tar.gz \
+  build/darwin-arm64/update-darwin-arm64.json LICENSE THIRD_PARTY_NOTICES.md dist/macos-arm64/
+find build/darwin-arm64 -maxdepth 1 -name '*.delta' -exec cp {} dist/macos-arm64/ \;
 (
   cd dist/macos-arm64
-  shasum -a 256 ./*.dmg LICENSE THIRD_PARTY_NOTICES.md | sed 's|  \./|  |' > SHA256SUMS-macos.txt
+  sums=$(shasum -a 256 ./* | sed 's|  \./|  |')
+  echo "$sums" > SHA256SUMS-macos.txt
   shasum -a 256 -c SHA256SUMS-macos.txt
 )
 echo "Artifacts in dist/macos-arm64:"

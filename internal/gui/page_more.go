@@ -7,11 +7,11 @@ import (
 )
 
 const (
-	repositoryName = "SamuelChung2010/MineGo"
+	repositoryName = "SamuelChung2010/MineGo-Launcher"
 	repositoryURL  = "https://github.com/" + repositoryName
 )
 
-func morePage() {
+func (m *Model) morePage() {
 	ui.Text("更多").Style(pageTitleStyle)
 	ui.Column().Style(cardStyle, s.Gap(sp24)).Dividers(separator).Children(func() {
 		ui.Row().Style(pageHeaderRowStyle).Children(func() {
@@ -21,10 +21,15 @@ func morePage() {
 					ui.Text("MineGo Launcher").Style(cardTitleStyle)
 					ui.Badge(version.Launcher).Style(badgeSuccessStyle)
 				})
-				ui.Text("在 GitHub 发布页查看更新说明，手动下载新版本。").Style(captionStyle)
+				ui.Text("启动后自动检查新版本。更新说明和安装包在发布页。").Style(captionStyle)
 			})
-			// Include prereleases, which GitHub's /latest link skips.
-			primary("查看更新").OnClick(func() { ui.Current().OpenURL(repositoryURL + "/releases") })
+			// Include prereleases, which the updater and GitHub's /latest skip.
+			button("发布页").OnClick(func() { ui.Current().OpenURL(repositoryURL + "/releases") })
+			primary("检查更新").OnClick(func() {
+				if m.checkForUpdates != nil {
+					m.checkForUpdates()
+				}
+			})
 		})
 		ui.Row().Style(pageHeaderRowStyle).Children(func() {
 			listIcon(iconBranch)
