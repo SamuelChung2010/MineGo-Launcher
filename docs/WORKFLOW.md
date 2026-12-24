@@ -87,17 +87,30 @@ cd "MineGo Launcher"                                  # 主 clone
 go run ./tools/devflow start 12                      # 已设置 MINEGO_AGENT 和机器 ID
 cd ..\MineGo-worktrees\012-work                       # 只在这里写
 # ……实现、测试……
-git add -A; git commit -m "download: single-flight per path (#12)" -m "Agent: codex" -m "Machine: m2"
-git push
-gh pr create --draft --title "#12: download engine" --body-file .github/pull_request_template.md
-# ……继续，常提交常推送……
-gh pr ready                                           # 完成：按模板填写验证级别与未验证项
+git add -- core/download
+git commit -m "download: verify size before rename (#12)" -m "Reject truncated files before publishing them." -m "Agent: codex`nMachine: m2"
+# 在工作树外准备改动说明和验证记录，先预览。长任务第一次提交后开草稿，短任务可去掉 -draft。
+go run ./tools/devflow submit 12 -draft -title "校验下载文件大小" -changes-file ../changes.md -verification-file ../checks.md -dry-run
+go run ./tools/devflow submit 12 -draft -title "校验下载文件大小" -changes-file ../changes.md -verification-file ../checks.md
+# ……继续提交。保留草稿时每次加 -draft，在 PR 中填写最新验证结果……
+go run ./tools/devflow submit 12                      # 推送并转正式，已正式则保持正式
 ```
 
-- 首次默认分支为 `task/012-work`，可加 `-slug download-engine` 自定义短名。交接后用 `start 12 -resume` 沿用原分支。
-- 开始前 devflow 已 fetch 并从最新 `origin/main` 建分支。需要 main 的新改动：`git fetch origin; git merge origin/main`。
-- 遇到需要改共享契约或范围外文件：停下，在 Issue 写明（AGENTS.md §5、§10）。
-- Agent 工具自带的工作树：`devflow start 12 -adopt <工作树路径>`。
+- 在主 clone 设置机器 ID（首次运行 `go run ./tools/devflow doctor -set-machine m2`），每个会话设置
+  `$env:MINEGO_AGENT = "codex"`，按实际身份替换。首次默认分支为 `task/012-work`，可加 `-slug download-engine`。
+  工具自带工作树用 `go run ./tools/devflow start 12 -adopt <工作树路径>` 登记。
+- 需要 main 的新改动时在任务分支执行 `git fetch origin`，成功后执行 `git merge origin/main`。
+  遇到需要改共享契约或范围外文件时停下，在 Issue 写明（AGENTS.md §5、§10）。
+- `submit` 检查任务号、已登记并锁定的工作树、分支、指派、机器、干净状态和相对 `origin/main` 的新提交。
+  它只推送已检查的提交，不暂存、不提交、不强推、不合并。`-dry-run` 读取 GitHub 并预览，不推送或写入。
+- 新 PR 可直接传 `-changes "改动说明" -verification "验证结果"` 或分别用上述文件参数。标题默认采用最近提交主题。
+  验证写明平台、命令、结果及未执行原因，可复制模板的完整验证清单（含 `- [ ] L3 实机：` 行）据实勾选。
+  用普通文字时保留未勾选的清单。共享契约写明批准位置，并给 PR 加 `shared-contract`。
+- 已有 PR 时保留原题（可用 `-title` 更新结果）、改动说明、验证及审查记录，只刷新任务字段。
+  新建用的说明和验证参数会被忽略，请在 PR 中直接编辑正文。推送后失败可原命令重跑，
+  即使分支已推送也会继续。已关闭、已合并或匹配多个 PR 时停止，联系协调者核对。
+- 换人或换机器前提交并推送，原负责人用 `go run ./tools/devflow handoff 12 -note "进度、下一步和问题"` 交接。
+  协调者重新指派后，新负责人用 `go run ./tools/devflow start 12 -resume` 沿用原分支。
 
 ## 5. 审查与合并
 
