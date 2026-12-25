@@ -41,6 +41,7 @@ Task lifecycle (task owner):
                               push commits and create/update a PR (new PRs require
                               -changes TEXT and -verification TEXT or their -file forms)
   handoff <issue> [-note TEXT]  stop writing: checks clean+pushed, removes the worktree
+  cleanup -auto               local pilot (report only by default)
   cleanup [<issue>...] [-apply] after merge: remove worktree and branches safely
 
 Checks (CI and local):

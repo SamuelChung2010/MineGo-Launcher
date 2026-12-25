@@ -72,6 +72,10 @@ MyGo v1.0.0-beta.15 原生 UI（锁定版本，升级须项目负责人批准并
   （rebase/amend 已推送的提交）、直接推送 `main`、`git reset --hard`/`git clean -fdx`/`git checkout -- .`
   丢弃别人的或未保存的成果、`git worktree remove --force`、手工 `git branch -D`（devflow cleanup 在确认
   PR 已合并且本地无多余提交后才会删除）、批量删除分支或工作树。
+- `start`、`assign` 成功后运行 `cleanup -auto`，默认只报告。Windows 本机可按 WORKFLOW §6 开启试点。
+  每次最多回收一个由新版 start 在默认目录创建的本机任务。须已合入 main 超过 24 小时、Issue 关闭且 done、
+  无其他打开的任务 PR、分支尖端等于 PR head、锁与归属匹配、无额外文件（含忽略文件）或进行中的 Git 操作。
+  条件不明时保留，结果见主 clone 的 `.devflow/cleanup.log`。不要在工作树中长期保留未保存的编辑。
 - 需要 main 的新改动时先 fetch，再把 `origin/main` 合并进任务分支，不要 rebase 已推送的分支。
 
 ## 5. 共享契约与协调

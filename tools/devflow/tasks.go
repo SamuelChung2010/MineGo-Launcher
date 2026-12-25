@@ -196,6 +196,7 @@ func runAssign(args []string) error {
 		}
 	}
 	if same && strings.HasPrefix(last, prefix) {
+		afterTask(main)
 		fmt.Printf("#%d already assigned to %s on %s.\n", n, *agent, *machine)
 		return nil
 	}
@@ -234,6 +235,7 @@ func runAssign(args []string) error {
 	if err := comment(main, n, fmt.Sprintf("%s(%s). Start with:\n\n```\n%s\n```", prefix, now(), command)); err != nil {
 		return fmt.Errorf("%w; rerun assign to retry the comment", err)
 	}
+	afterTask(main)
 	fmt.Printf("#%d assigned to %s on %s.\n", n, *agent, *machine)
 	return nil
 }
@@ -430,6 +432,12 @@ func runStart(args []string) error {
 	if err := comment(main, n, body); err != nil {
 		return err
 	}
+	if *adopt == "" {
+		if err := recordStart(main, path, branch); err != nil {
+			fmt.Fprintln(os.Stderr, "automatic cleanup receipt:", err)
+		}
+	}
+	afterTask(main)
 	fmt.Printf("\n#%d %s. Work in:\n  %s\nOpen a draft PR after your first commit:\n  gh pr create --draft --title \"#%d: <title>\" --body-file .github/pull_request_template.md\n", n, strings.ToLower(verb), path, n)
 	return nil
 }
