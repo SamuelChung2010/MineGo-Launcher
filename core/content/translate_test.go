@@ -233,7 +233,12 @@ func TestSearchTranslateFailuresFallbackToOriginal(t *testing.T) {
 			f.handle(cfTranslate, h)
 
 			s := f.service("")
-			s.translator.timeout = 40 * time.Millisecond
+			// Only the stalled handlers should race a short deadline.
+			const requestTimeout = 10 * time.Second
+			s.translator.timeout = requestTimeout
+			if tc.name == "timeout" {
+				s.translator.timeout = 40 * time.Millisecond
+			}
 			now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
 			var clockMu sync.Mutex
 			s.translator.now = func() time.Time {
@@ -255,6 +260,7 @@ func TestSearchTranslateFailuresFallbackToOriginal(t *testing.T) {
 			start := time.Now()
 			res, err := s.Search(context.Background(), Query{Type: Mod})
 			elapsed := time.Since(start)
+			s.translator.timeout = requestTimeout
 			if err != nil {
 				t.Fatalf("Search failed on translate error: %v", err)
 			}
