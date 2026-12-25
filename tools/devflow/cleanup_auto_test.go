@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -27,6 +28,11 @@ func autoRepo(t *testing.T) (string, string) {
 		t.Fatal(err)
 	}
 	t.Setenv("MINEGO_WORKTREES", "")
+	writeAuto(t, "held.txt", "committed")
+	writeAuto(t, "other.txt", "committed")
+	fixtureGit(t, "add", "held.txt", "other.txt")
+	fixtureGit(t, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "fixture files")
+	fixtureGit(t, "push", "origin", "main")
 	seedTask(t, "ready", "")
 	if err := assign12(); err != nil {
 		t.Fatal(err)
@@ -61,7 +67,7 @@ func main(){
  ref:="task/012-work"
  if strings.Contains(path,"013-work"){ref="task/013-work"}
  sha,base,date:=os.Getenv("TEST_AUTO_TIP"),"main","2020-01-01T00:00:00Z"
- switch mode{case "tip":sha="different";case "base":base="next";case "recent":date=time.Now().UTC().Format(time.RFC3339);case "unmerged":date=""}
+ switch mode{case "tip":sha="different";case "base":base="next";case "recent":date=time.Now().Add(-23*time.Hour).UTC().Format(time.RFC3339);case "unmerged":date=""}
  fmt.Printf("[[{\"number\":44,\"state\":\"closed\",\"merged_at\":%q,\"head\":{\"ref\":%q,\"sha\":%q,\"repo\":{\"id\":1}},\"base\":{\"ref\":%q,\"repo\":{\"id\":1}}}]]",date,ref,sha,base)
  default:os.Exit(2)
  }
@@ -103,6 +109,17 @@ func TestAutoGuards(t *testing.T) {
 			tree12(t, main)
 		})
 	}
+	t.Run("working directory", func(t *testing.T) {
+		t.Chdir(path)
+		if _, e := inspect(main, 12, w); e == nil {
+			t.Fatal("current directory accepted")
+		}
+	})
+	fixtureGit(t, "-C", path, "update-index", "--assume-unchanged", "held.txt")
+	if e := checkFiles(path, c.admin); e == nil {
+		t.Fatal("assume-unchanged accepted")
+	}
+	fixtureGit(t, "-C", path, "update-index", "--no-assume-unchanged", "held.txt")
 	for _, change := range []func(*Worktree){
 		func(x *Worktree) { x.Path = main }, func(x *Worktree) { x.Path = t.TempDir() }, func(x *Worktree) { x.Locked = false }, func(x *Worktree) { x.Reason = "foreign" },
 	} {
@@ -200,21 +217,33 @@ func TestAutoPilot(t *testing.T) {
 	main, path := autoRepo(t)
 	runPilot(t)
 	tree12(t, main)
+	writeAuto(t, filepath.Join(main, ".devflow", "cleanup-auto"), "off")
+	runPilot(t)
+	tree12(t, main)
 	writeAuto(t, filepath.Join(main, ".devflow", "cleanup-auto"), "on")
-	for _, n := range []int{11, 13} {
-		b := taskBranch(n, "work")
-		p := standardPath(main, b)
-		fixtureGit(t, "worktree", "add", "-b", b, p, "HEAD")
-		fixtureGit(t, "worktree", "lock", "--reason", fmt.Sprintf("minego #%d agent=codex machine=m2", n), p)
-		for k, v := range map[string]string{"issue": fmt.Sprint(n), "agent": "codex", "machine": "m2"} {
-			if err := setBranchMeta(main, b, k, v); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if err := recordStart(main, p, b); err != nil {
+	addPilotTree(t, main, 11)
+	addPilotTree(t, main, 13)
+	verifyPilot(t, main, path)
+}
+
+func addPilotTree(t *testing.T, main string, n int) {
+	t.Helper()
+	b := taskBranch(n, "work")
+	p := standardPath(main, b)
+	fixtureGit(t, "worktree", "add", "-b", b, p, "HEAD")
+	fixtureGit(t, "worktree", "lock", "--reason", fmt.Sprintf("minego #%d agent=codex machine=m2", n), p)
+	for k, v := range map[string]string{"issue": fmt.Sprint(n), "agent": "codex", "machine": "m2"} {
+		if err := setBranchMeta(main, b, k, v); err != nil {
 			t.Fatal(err)
 		}
 	}
+	if err := recordStart(main, p, b); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func verifyPilot(t *testing.T, main, path string) {
+	t.Helper()
 	runPilot(t)
 	if runtime.GOOS != "windows" {
 		tree12(t, main)
@@ -222,6 +251,9 @@ func TestAutoPilot(t *testing.T) {
 	}
 	if gone, _ := absent(path); !gone || refExists(main, "refs/heads/task/012-work") || !refExists(main, "refs/heads/task/013-work") || !refExists(main, "refs/heads/task/011-work") {
 		t.Fatal("pilot limit or isolation")
+	}
+	if branchMeta(main, "task/012-work", "issue") != "" {
+		t.Fatal("stale branch config")
 	}
 	if out, err := git(main, "ls-remote", "origin", "refs/heads/task/012-work"); err != nil || out == "" {
 		t.Fatal("remote changed", err)
@@ -295,5 +327,139 @@ func TestAutoWindowsTerminal(t *testing.T) {
 	runPilot(t)
 	if gone, _ := absent(path); !gone || refExists(main, "refs/heads/task/012-work") {
 		t.Fatal("not reclaimed after terminal closed")
+	}
+}
+
+// Hold a tracked file open after the rename, so Git itself fails during
+// deletion. Git for Windows removes the registration even on that error.
+func TestAutoRemoveFailure(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("uses Windows delete sharing and the Windows pilot")
+	}
+	main, path := autoRepo(t)
+	addPilotTree(t, main, 13)
+	before := tree12(t, main)
+	other := standardPath(main, "task/013-work")
+	writeAuto(t, filepath.Join(main, ".devflow", "cleanup-auto"), "on")
+	var residual string
+	err := autoCleanupWithGit(main, func(dir string, args ...string) (string, error) {
+		if args[1] == "remove" {
+			residual = args[2]
+			f, e := os.Open(filepath.Join(residual, "held.txt"))
+			if e != nil {
+				t.Fatal(e)
+			}
+			defer f.Close()
+		}
+		return git(dir, args...)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if residual == "" || residual == path || tree12(t, main) != before {
+		t.Fatal("lost checkout, registration, lock or tip")
+	}
+	for _, p := range []string{filepath.Join(path, "held.txt"), filepath.Join(path, "other.txt"), filepath.Join(residual, "held.txt")} {
+		if b, e := os.ReadFile(p); e != nil || string(b) != "committed" {
+			t.Fatalf("%s: %q %v", p, b, e)
+		}
+	}
+	if files, e := dirtyFiles(path); e != nil || len(files) > 0 {
+		t.Fatalf("rebuilt checkout: %v %v", files, e)
+	}
+	logPath := filepath.Join(main, ".devflow", "cleanup.log")
+	log, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"REMOVAL FAILED", "rebuilt and locked", "manual intervention required", residual} {
+		if !strings.Contains(string(log), want) {
+			t.Fatalf("missing %q: %s", want, log)
+		}
+	}
+	if strings.Contains(string(log), "#13 ") {
+		t.Fatal("continued after failed removal")
+	}
+	w, _, err := taskWorktree(main, 13)
+	if err != nil || w == nil || !w.Locked || w.Path != other {
+		t.Fatalf("next task changed: %+v %v", w, err)
+	}
+	runPilot(t)
+	if tree12(t, main) != before {
+		t.Fatal("retried restored task")
+	}
+	log, err = os.ReadFile(logPath)
+	if err != nil || !strings.Contains(string(log), "KEEP no standard start receipt") || strings.Count(string(log), "#12 PR=44 ") != 2 {
+		t.Fatalf("retry: %v %s", err, log)
+	}
+}
+
+func TestAutoUnreadableDirectory(t *testing.T) {
+	main, path := autoRepo(t)
+	c, err := inspect(main, 12, tree12(t, main))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(path, "unreadable")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeAuto(t, filepath.Join(dir, "private"), "keep")
+	if runtime.GOOS == "windows" {
+		u, e := user.Current()
+		if e != nil {
+			t.Fatal(e)
+		}
+		sid := "*" + u.Uid
+		if out, e := exec.Command("icacls", dir, "/deny", sid+":(RD)").CombinedOutput(); e != nil {
+			t.Skipf("cannot deny directory listing: %v %s", e, out)
+		}
+		defer func() {
+			if out, e := exec.Command("icacls", dir, "/remove:d", sid).CombinedOutput(); e != nil {
+				t.Errorf("restore temp directory ACL: %v %s", e, out)
+			}
+		}()
+	} else {
+		if e := os.Chmod(dir, 0); e != nil {
+			t.Skipf("cannot disable directory listing: %v", e)
+		}
+		defer os.Chmod(dir, 0700)
+	}
+	if _, e := os.ReadDir(dir); e == nil {
+		t.Skip("current user can still read the directory")
+	}
+	if err := checkFiles(path, c.admin); err == nil || !strings.Contains(err.Error(), "git status stderr:") {
+		t.Fatalf("expected warning despite zero exit: %v", err)
+	} else {
+		t.Log(err)
+	}
+	writeAuto(t, filepath.Join(main, ".devflow", "cleanup-auto"), "on")
+	runPilot(t)
+	tree12(t, main)
+}
+
+func TestAutoAdoptAndHooks(t *testing.T) {
+	assignmentRepo(t)
+	main, err := mainRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MINEGO_WORKTREES", "")
+	seedTask(t, "ready", "")
+	if err := assign12(); err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(main, ".devflow", "cleanup.log")
+	if err := os.Remove(log); err != nil {
+		t.Fatalf("assign did not run cleanup: %v", err)
+	}
+	path := standardPath(main, "task/012-work")
+	fixtureGit(t, "worktree", "add", "--detach", path)
+	if err := runStart([]string{"12", "-adopt", path}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(log)
+	if err != nil || !strings.Contains(string(data), "#12 ") || !strings.Contains(string(data), "no standard start receipt") {
+		t.Fatalf("start scan: %s %v", data, err)
 	}
 }
