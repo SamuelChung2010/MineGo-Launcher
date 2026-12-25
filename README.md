@@ -66,7 +66,7 @@ MineGo Launcher is an independent, free and open-source (MIT) launcher for Minec
 
 ## 安装
 
-从 [GitHub Releases](https://github.com/SamuelChung2010/MineGo-Launcher/releases) 下载安装包，并用同页的 SHA256 文件校验：
+从 [GitHub Releases](https://github.com/SamuelChung2010/MineGo-Launcher/releases) 下载安装包（想校验的话，附件旁显示了 SHA-256）：
 
 - **Windows x64**：`minego-launcher-setup-<版本>-amd64.exe`，每用户安装，无需管理员权限。安装包未代码签名，SmartScreen 可能提示“未知发布者”。
 - **macOS Apple Silicon（实验性）**：`minego-launcher-<版本>-arm64.dmg`，需要 macOS 13 或更高版本。未经 Apple 公证，首次打开要在“系统设置 → 隐私与安全性”点“仍要打开”。
@@ -77,8 +77,10 @@ v0.3.0 及更早的版本没有自动更新，需要手动安装一次新版本�
 
 ## 打包
 
-- 在 GitHub Actions 的 `main` 分支上手动运行 `Release (Alpha Packaging)` 工作流（`.github/workflows/release.yml`），会同时打包 Windows x64 和 macOS Apple Silicon，产物与 SHA256 在工作流的 artifact 中。更新签名私钥只在工作流的 `release` 环境里。
+- 在 GitHub Actions 的 `main` 分支上手动运行 `Release (Alpha Packaging)` 工作流（`.github/workflows/release.yml`），会同时打包 Windows x64 和 macOS Apple Silicon，产物、许可证与 SHA256 在工作流的 artifact 中。更新签名私钥只在工作流的 `release` 环境里。
 - 除安装包外，两边都会多出 `*.tar.gz`、`update-*.json` 和可能的 `*.delta`。这些文件要和安装包一起上传到同一个 Release，否则已安装的版本检查不到更新（见 [ADR 0013](docs/decisions/0013-auto-update-mygo-updater.md)）。
+- Release 只上传安装包和上面的更新文件；许可证已在安装包内，SHA-256 由 GitHub 显示在附件旁，都不再单独上传。
+- Release 正文写给普通用户，保持简短，以 [v0.4.0](https://github.com/SamuelChung2010/MineGo-Launcher/releases/tag/v0.4.0) 为样板：最上面是各平台的下载链接，然后是几条主要变化、安装提示、指向 `docs/releases/` 完整说明的链接和非官方声明。
 
 ## 构建与运行
 
