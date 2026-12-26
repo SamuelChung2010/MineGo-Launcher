@@ -436,3 +436,22 @@ func TestHomePageAccountModeToggleAndMicrosoftProfile(t *testing.T) {
 
 	assertCleanTester(t, tt)
 }
+
+func TestInstallLegacyFabric(t *testing.T) {
+	_, rec, _, tt := newRecordingHarness(t, fakecore.Options{})
+	for _, label := range []string{"下载", "安装 1.12.2", "Legacy Fabric"} {
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitUntil(t, tt, "Legacy Fabric ready", func() bool { return tt.HasText("0.20.1") })
+	for _, label := range []string{"Legacy Fabric 0.20.1", "开始安装"} {
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if reqs := rec.Requests(); len(reqs) != 1 || reqs[0].Loader != modloader.LegacyFabric || reqs[0].LoaderVersion != "0.20.1" || reqs[0].GameVersion != "1.12.2" {
+		t.Fatalf("install requests: %+v", reqs)
+	}
+	assertCleanTester(t, tt)
+}

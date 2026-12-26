@@ -328,7 +328,7 @@ func compatibleDependencyFile(typ ProjectType, f File, loader modloader.Kind) bo
 		if loader == modloader.Vanilla {
 			return false
 		}
-		if len(f.Loaders) > 0 && !slices.Contains(f.Loaders, loader) {
+		if (loader == modloader.LegacyFabric || len(f.Loaders) > 0) && !slices.Contains(f.Loaders, loader) {
 			return false
 		}
 		return true

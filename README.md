@@ -50,7 +50,7 @@ MineGo Launcher is an independent, free and open-source (MIT) launcher for Minec
 ## 已有功能
 
 - **原版**：浏览正式版与快照，安装游戏并在通过正版验证后启动；按版本需求自动发现或下载合适的 Java（Mojang 官方运行时），也可在设置中手动指定。
-- **加载器**：安装 Fabric、Quilt、Forge、NeoForge。
+- **加载器**：安装 Fabric、Quilt、Forge、NeoForge 和 Legacy Fabric（支持 1.3.1 至 1.13.2 中的部分版本）。
 - **社区资源**：搜索并下载 Mod、整合包、数据包、资源包、光影，来源为 Modrinth 与 CurseForge。搜索等 API 请求经 [MCIM](https://mod.mcimirror.top) 镜像（CurseForge API 只走 MCIM，Modrinth 可回退官方 API）；
   文件先从官方 CDN 下载，`cdn.modrinth.com` 与 `edge.forgecdn.net` 失败时再试 MCIM，其他 CDN 只直连；
   可按分类、游戏版本、加载器筛选，下载到实例时可一并下载必需的依赖；Mod 简介可显示 MCIM 提供的中文译文。
