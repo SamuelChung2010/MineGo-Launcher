@@ -49,7 +49,7 @@ func TestVersionIDNeverNamesVanilla(t *testing.T) {
 }
 
 func TestKinds(t *testing.T) {
-	if got, want := Kinds(), []Kind{Fabric, Quilt, Forge, NeoForge}; !slices.Equal(got, want) {
+	if got, want := Kinds(), []Kind{Fabric, Quilt, Forge, NeoForge, LegacyFabric}; !slices.Equal(got, want) {
 		t.Fatalf("Kinds() = %v, want %v", got, want)
 	}
 	got := Kinds()
@@ -61,7 +61,7 @@ func TestKinds(t *testing.T) {
 		k    Kind
 		want string
 	}{
-		{Vanilla, "原版"}, {Fabric, "Fabric"}, {Quilt, "Quilt"}, {Forge, "Forge"}, {NeoForge, "NeoForge"},
+		{Vanilla, "原版"}, {LegacyFabric, "Legacy Fabric"}, {Fabric, "Fabric"}, {Quilt, "Quilt"}, {Forge, "Forge"}, {NeoForge, "NeoForge"},
 		{Kind("liteloader"), "liteloader"},
 	} {
 		if got := tc.k.Name(); got != tc.want {

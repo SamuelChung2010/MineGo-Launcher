@@ -16,6 +16,11 @@ import (
 // NewFabric returns a Fabric Meta v2 provider.
 func NewFabric(client *http.Client, mirror netx.Mirror) Provider { return fabricMeta(client, mirror) }
 
+// NewLegacyFabric uses Legacy Fabric Meta v2 for older Minecraft versions.
+func NewLegacyFabric(client *http.Client, mirror netx.Mirror) Provider {
+	return loaderMeta{client, mirror, "https://meta.legacyfabric.net/v2/versions/loader", LegacyFabric}
+}
+
 // NewQuilt returns a Quilt Meta v3 provider.
 func NewQuilt(client *http.Client, mirror netx.Mirror) Provider { return quiltMeta(client, mirror) }
 

@@ -15,7 +15,7 @@ import (
 	"github.com/SamuelChung2010/MineGo/core/netx"
 )
 
-// Both metadata services publish launcher profiles directly for compatible
+// The metadata services publish launcher profiles directly for compatible
 // game/loader pairs. Keep the original bytes, including Maven integrity
 // fields and extension keys that the vanilla ClientJSON type doesn't model.
 type loaderMeta struct {
@@ -74,7 +74,22 @@ func (m loaderMeta) profile(ctx context.Context, game, loader string) ([]byte, e
 		if err := json.Unmarshal(data, &header); err != nil {
 			return nil, err
 		}
-		if header.ID != string(m.kind)+"-loader-"+loader+"-"+game || header.InheritsFrom != game || header.MainClass == "" || len(header.Libraries) == 0 {
+		prefix := m.kind
+		if m.kind == LegacyFabric {
+			// Legacy Fabric publishes Fabric loader IDs with its own intermediary.
+			prefix = Fabric
+			found := false
+			for _, lib := range header.Libraries {
+				if lib.Name == "net.legacyfabric:intermediary:"+game {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return nil, fmt.Errorf("modloader: missing Legacy Fabric intermediary for %s", game)
+			}
+		}
+		if header.ID != string(prefix)+"-loader-"+loader+"-"+game || header.InheritsFrom != game || header.MainClass == "" || len(header.Libraries) == 0 {
 			return nil, fmt.Errorf("unexpected launcher profile %q (parent %q)", header.ID, header.InheritsFrom)
 		}
 		return data, nil
