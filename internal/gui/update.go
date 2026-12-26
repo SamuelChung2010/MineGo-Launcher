@@ -228,11 +228,13 @@ func (m *Model) updateButton() {
 	ui.DynamicOn(st.phase.Get, func(phase updatePhase) {
 		switch phase {
 		case updateAvailable:
-			if st.release.Get().DownloadOnly {
-				primary("下载新版本").OnClick(func() { ui.Current().OpenURL(repositoryURL + "/releases/latest") })
-			} else {
-				primary("安装更新").OnClick(func() { m.installUpdate(post) })
-			}
+			ui.DynamicOn(func() bool { return st.release.Get().DownloadOnly }, func(downloadOnly bool) {
+				if downloadOnly {
+					primary("下载新版本").OnClick(func() { ui.Current().OpenURL(repositoryURL + "/releases/latest") })
+				} else {
+					primary("安装更新").OnClick(func() { m.installUpdate(post) })
+				}
+			})
 		case updateInstalling:
 			// Too late once the new version is being put in place.
 			button("取消").Disabled(func() bool { return st.progress.Get() < 0 }).OnClick(func() { st.cancel() })
