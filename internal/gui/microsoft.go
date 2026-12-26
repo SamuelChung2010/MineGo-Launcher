@@ -1,6 +1,7 @@
 package gui
 
 import (
+	"runtime"
 	"slices"
 	"strings"
 
@@ -285,7 +286,7 @@ func (m *Model) loginEvent(ev event.Event) {
 	switch ev.Kind {
 	case event.TaskFailed:
 		if ev.Err != nil {
-			m.launchNotice.Set(ev.Err.Message)
+			m.launchNotice.Set(accountLoginError(ev.Err.Message, runtime.GOOS == "linux"))
 		}
 	case core.MicrosoftSignedIn:
 		m.accountMode.Set(0)
@@ -435,4 +436,13 @@ func (m *Model) bindOffline(name, owner, instanceID string) {
 			m.startLaunch()
 		})
 	}()
+}
+
+// accountLoginError explains how to restore the system credential store on
+// Linux. Core reports ErrCredentials without exposing any token or raw error.
+func accountLoginError(message string, linux bool) string {
+	if linux && strings.Contains(message, account.ErrCredentials.Error()) {
+		return "无法访问系统密钥环。请安装 libsecret，并启动或解锁支持 Secret Service 的密钥环（如 GNOME Keyring 或 KWallet），然后重新登录。MineGo 不会将令牌保存为明文。"
+	}
+	return message
 }

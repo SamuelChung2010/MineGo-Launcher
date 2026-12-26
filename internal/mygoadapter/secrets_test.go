@@ -68,3 +68,21 @@ func TestMissingSecret(t *testing.T) {
 		t.Fatal("missing chunk treated as free name")
 	}
 }
+
+type unavailableBackend struct{}
+
+func (unavailableBackend) Get(string) ([]byte, error) { return nil, errors.ErrUnsupported }
+func (unavailableBackend) Set(string, []byte, ...mygo.SecretOptions) error {
+	return errors.ErrUnsupported
+}
+func (unavailableBackend) Delete(string) error { return errors.ErrUnsupported }
+
+func TestUnavailableCredentialStore(t *testing.T) {
+	s := secretStore{unavailableBackend{}}
+	if err := s.Set("profile", "synthetic-test-secret"); !errors.Is(err, errors.ErrUnsupported) {
+		t.Fatalf("missing credential service: %v", err)
+	}
+	if got, err := s.Get("profile"); got != "" || !errors.Is(err, errors.ErrUnsupported) {
+		t.Fatalf("credential store did not fail closed: %v", err)
+	}
+}

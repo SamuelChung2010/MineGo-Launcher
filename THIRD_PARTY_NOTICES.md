@@ -111,7 +111,11 @@ The other modules in `go.mod` are dependencies of the MyGo command-line tool
 (`tool github.com/egoist/mygo/cmd/mygo`): they build and package the app on a
 developer's machine and are not part of the MineGo binary.
 
-## 3. Projects consulted but not copied
+## 3. Linux AppImage runtime
+
+MyGo beta.15 embeds the upstream [AppImage type2-runtime 20251108](https://github.com/AppImage/type2-runtime/tree/20251108) x86_64 runtime, authenticated by MyGo's pinned SHA-256. Its MIT notice and licence texts for its static libraries are shipped in `third-party-licenses` (see `release/linux-licenses`). Corresponding source and build instructions: [runtime source](https://github.com/AppImage/type2-runtime/tree/20251108), [build recipes](https://github.com/AppImage/type2-runtime/blob/20251108/BUILD.md), [libfuse 3.15.0 and squashfuse 0.5.2 build recipe](https://github.com/AppImage/type2-runtime/blob/20251108/scripts/common/install-dependencies.sh). The upstream runtime is unmodified. GTK and libsecret are system libraries, not bundled. Windows and macOS packaging is unchanged.
+
+## 4. Projects consulted but not copied
 
 Other launchers (HMCL, PCL and others) were studied for behaviour only; no
 code from them is included (AGENTS.md §7, ADR 0003).
