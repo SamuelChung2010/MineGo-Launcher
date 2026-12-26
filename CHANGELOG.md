@@ -3,9 +3,6 @@
 每个版本一节，标题写 `## <版本号>`。这一节会显示在应用内的“更多”页，更新前供用户查看，所以只写用户看得懂的变化；
 完整说明在 [docs/releases/](docs/releases/)。
 
-<!-- #140：首次包含 Linux x64 附件的发布（不表示既有 v0.4.0 Release 已新增产物）。
-- Linux x64（实验性）：提供 AppImage 和 tar.gz + install.sh；需要 GTK 4.14+，AppImage 需要 FUSE，登录需系统密钥环。暂只提示手动下载安装更新。
--->
 
 ## 0.4.0
 
