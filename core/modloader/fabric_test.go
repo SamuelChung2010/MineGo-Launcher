@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -185,5 +186,57 @@ func TestUnsupportedLoaderGame(t *testing.T) {
 		if err != nil || len(got) != 0 {
 			t.Fatalf("%s: versions %v, err %v", p.Kind(), got, err)
 		}
+	}
+}
+
+// Legacy Fabric Meta v2, 1.8.9 (list trimmed to the first two loader entries).
+func TestLegacyFabricMeta(t *testing.T) {
+	mux := http.NewServeMux()
+	const base = "/mirror/meta.legacyfabric.net/v2/versions/loader/"
+	mux.HandleFunc(base+"1.8.9", func(w http.ResponseWriter, r *http.Request) { w.Write(readFixture(t, "testdata/legacy-list.json")) })
+	mux.HandleFunc(base+"1.2.5", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(400)
+		w.Write(readFixture(t, "testdata/legacy-empty.json"))
+	})
+	profile := readFixture(t, "testdata/legacy-profile.json")
+	mux.HandleFunc(base+"1.8.9/0.20.1/profile/json", func(w http.ResponseWriter, r *http.Request) { w.Write(profile) })
+	for _, path := range []string{"maven.legacyfabric.net/net/legacyfabric/intermediary/1.8.9/intermediary-1.8.9.jar", "maven.fabricmc.net/net/fabricmc/fabric-loader/0.20.1/fabric-loader-0.20.1.jar"} {
+		mux.HandleFunc("GET /mirror/"+path+".sha1", func(w http.ResponseWriter, r *http.Request) {
+			io.WriteString(w, "6622ac0b22cb62b24b6484e0fcec5436bf189161")
+		})
+		mux.HandleFunc("HEAD /mirror/"+path, func(w http.ResponseWriter, r *http.Request) { w.Header().Set("Content-Length", "150522") })
+	}
+	s := httptest.NewServer(mux)
+	defer s.Close()
+	p := NewLegacyFabric(s.Client(), localSources(s.URL))
+	vs, err := p.Versions(t.Context(), "1.8.9")
+	if err != nil || len(vs) != 2 || vs[0].Loader != LegacyFabric || vs[0].Version != "0.20.1" || !vs[0].Stable || vs[1].Stable {
+		t.Fatalf("versions %v: %v", vs, err)
+	}
+	if vs, err := p.Versions(t.Context(), "1.2.5"); err != nil || len(vs) != 0 {
+		t.Fatalf("unsupported %v: %v", vs, err)
+	}
+	req := PlanRequest{GameVersion: "1.8.9", LoaderVersion: "0.20.1", VersionID: VersionID("1.8.9", vs[0])}
+	plan, err := p.Plan(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		ID, InheritsFrom string
+		Libraries        []meta.Library
+	}
+	if err := json.Unmarshal(plan.VersionJSON, &doc); err != nil || doc.ID != "1.8.9-legacy-fabric-0.20.1" || doc.InheritsFrom != "1.8.9" || len(doc.Libraries) != 8 {
+		t.Fatalf("profile %s: %v", plan.VersionJSON, err)
+	}
+	for _, lib := range doc.Libraries {
+		if lib.Downloads == nil || lib.Downloads.Artifact == nil || lib.Downloads.Artifact.Size <= 0 || lib.Downloads.Artifact.SHA1 == "" {
+			t.Fatalf("incomplete %s", lib.Name)
+		}
+	}
+	bad := bytes.Replace(profile, []byte("fabric-loader-0.20.1"), []byte("legacy-fabric-loader-0.20.0"), 1)
+	mux.HandleFunc(base+"1.8.9/0.20.0/profile/json", func(w http.ResponseWriter, r *http.Request) { w.Write(bad) })
+	req.LoaderVersion = "0.20.0"
+	if _, err := p.Plan(t.Context(), req); err == nil {
+		t.Fatal("accepted incorrect profile id")
 	}
 }
