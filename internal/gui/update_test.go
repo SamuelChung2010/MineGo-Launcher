@@ -155,3 +155,22 @@ func TestUpdateInstallFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestDownloadOnlyUpdate(t *testing.T) {
+	u := &fakeUpdater{release: &Release{Version: "9.9.9", DownloadOnly: true}}
+	updateTest(t, u, func(m *Model, tt *ui.Tester) {
+		m.SetPage(PageMore)
+		settle(tt)
+		wantText(t, tt, "请到发布页手动安装")
+		wantText(t, tt, "下载新版本")
+		if tt.HasText("安装更新") {
+			t.Fatal("download-only release exposes install button")
+		}
+		// Even a direct call may not dispatch an installation.
+		m.installUpdate(m.Post)
+		settle(tt)
+		if m.update.phase.Peek() != updateAvailable {
+			t.Fatal("download-only release started an installation")
+		}
+	})
+}

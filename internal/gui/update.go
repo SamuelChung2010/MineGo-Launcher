@@ -30,8 +30,9 @@ type Updater interface {
 
 // Release is a new version of MineGo.
 type Release struct {
-	Version string
-	Notes   string // Markdown
+	Version      string
+	Notes        string // Markdown
+	DownloadOnly bool   // The platform offers manual installation only.
 }
 
 // Errors of Updater that the page explains in words of their own.
@@ -146,7 +147,7 @@ func (m *Model) checkForUpdate(post func(func()), asked bool) {
 // installUpdate installs the version that is offered.
 func (m *Model) installUpdate(post func(func())) {
 	st := &m.update
-	if st.phase.Peek() != updateAvailable {
+	if st.phase.Peek() != updateAvailable || st.release.Peek().DownloadOnly {
 		return
 	}
 	ctx, cancel := context.WithCancel(m.baseContext())
@@ -204,6 +205,9 @@ func (m *Model) updateCaption() string {
 	case updateCurrent:
 		return "已是最新版本。"
 	case updateAvailable:
+		if st.release.Get().DownloadOnly {
+			return "新版本 " + st.release.Get().Version + " 可以下载，请到发布页手动安装。"
+		}
 		return "新版本 " + st.release.Get().Version + " 可以安装。"
 	case updateInstalling:
 		if p := st.progress.Get(); p >= 0 {
@@ -224,7 +228,13 @@ func (m *Model) updateButton() {
 	ui.DynamicOn(st.phase.Get, func(phase updatePhase) {
 		switch phase {
 		case updateAvailable:
-			primary("安装更新").OnClick(func() { m.installUpdate(post) })
+			ui.DynamicOn(func() bool { return st.release.Get().DownloadOnly }, func(downloadOnly bool) {
+				if downloadOnly {
+					primary("下载新版本").OnClick(func() { ui.Current().OpenURL(repositoryURL + "/releases/latest") })
+				} else {
+					primary("安装更新").OnClick(func() { m.installUpdate(post) })
+				}
+			})
 		case updateInstalling:
 			// Too late once the new version is being put in place.
 			button("取消").Disabled(func() bool { return st.progress.Get() < 0 }).OnClick(func() { st.cancel() })

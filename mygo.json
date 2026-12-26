@@ -16,6 +16,6 @@
     "publicKey": "iE898o7zZROceyHqSo5cMKfBm5Z7Ons5uS2SHldiTGg=",
     "github": "SamuelChung2010/MineGo-Launcher"
   },
-  "linux": { "webview": false },
+  "linux": { "webview": false, "formats": ["appimage"] },
   "macos": { "minimumSystemVersion": "13.0" }
 }
