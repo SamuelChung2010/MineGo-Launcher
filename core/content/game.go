@@ -57,7 +57,10 @@ func Game(root, versionID string) (gameVersion string, loader modloader.Kind, er
 			// NeoForge 1.20.1, Legacy Fabric and Quilt also carry Forge and Fabric
 			// libraries, so they win over those.
 			k := libraryLoader(l.Name)
-			if loader == modloader.Vanilla || k == modloader.NeoForge || k == modloader.Quilt || (loader == modloader.Fabric && k == modloader.LegacyFabric) {
+			if loader == modloader.Cleanroom {
+				continue
+			}
+			if loader == modloader.Vanilla || k == modloader.Cleanroom || k == modloader.NeoForge || k == modloader.Quilt || (loader == modloader.Fabric && k == modloader.LegacyFabric) {
 				loader = cmp.Or(k, loader)
 			}
 		}
@@ -75,6 +78,8 @@ func Game(root, versionID string) (gameVersion string, loader modloader.Kind, er
 // libraryLoader is the mod loader a library (Maven name) belongs to, if any.
 func libraryLoader(name string) modloader.Kind {
 	switch {
+	case strings.HasPrefix(name, "com.cleanroommc:cleanroom:"):
+		return modloader.Cleanroom
 	case strings.HasPrefix(name, "net.legacyfabric:intermediary:"):
 		return modloader.LegacyFabric
 	case strings.HasPrefix(name, "net.fabricmc:fabric-loader:"):

@@ -649,3 +649,37 @@ func TestLegacyFabricFilters(t *testing.T) {
 		}
 	}
 }
+
+func TestCleanroomModFilters(t *testing.T) {
+	f := searchFake(t)
+	const mr = "/modrinth/v2/project/demo/version"
+	const cf = "/curseforge/v1/mods/123/files"
+	f.json(mr, "[]")
+	f.json(cf, `{"data":[]}`)
+	s := f.service("")
+	if _, err := s.Search(t.Context(), Query{Type: Mod, Loader: modloader.Cleanroom}); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.queries(mrSearch)[0].Get("facets"); got != `[["project_type:mod"],["versions:1.12.2"],["categories:forge"]]` {
+		t.Fatal(got)
+	}
+	for source, id := range map[Source]string{Modrinth: "demo", CurseForge: "123"} {
+		if _, err := s.Files(t.Context(), source, Mod, id, "", modloader.Cleanroom); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := f.queries(mr)[0]; got.Get("game_versions") != `["1.12.2"]` || got.Get("loaders") != `["forge"]` {
+		t.Fatal(got)
+	}
+	for _, path := range []string{cfSearch, cf} {
+		if got := f.queries(path)[0]; got.Get("gameVersion") != "1.12.2" || got.Get("modLoaderType") != "1" {
+			t.Fatal(got)
+		}
+	}
+	for _, loader := range []modloader.Kind{modloader.Forge, modloader.NeoForge, modloader.Fabric} {
+		file := File{Channel: Release, Loaders: []modloader.Kind{loader}}
+		if compatibleDependencyFile(Mod, file, modloader.Cleanroom) != (loader == modloader.Forge) {
+			t.Errorf("wrong compatibility for %s", loader)
+		}
+	}
+}
