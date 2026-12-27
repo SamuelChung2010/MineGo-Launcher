@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"runtime"
-	"strings"
 	"syscall"
 	"unsafe"
 )
@@ -19,6 +18,7 @@ var (
 	windowOwner   = windowAPI.NewProc("GetWindow")
 	windowTitle   = windowAPI.NewProc("GetWindowTextW")
 	windowBounds  = windowAPI.NewProc("GetWindowRect")
+	pointMonitor  = windowAPI.NewProc("MonitorFromPoint")
 	windowMonitor = windowAPI.NewProc("MonitorFromWindow")
 	monitorInfo   = windowAPI.NewProc("GetMonitorInfoW")
 	setWindowPos  = windowAPI.NewProc("SetWindowPos")
@@ -49,8 +49,8 @@ func watchGameWindow(ctx context.Context, tree *processTree) error {
 				if hwnd == 0 {
 					break
 				}
-				if isGameWindow(hwnd, tree.job) {
-					return centerWindow(ctx, hwnd, tree.job)
+				if matchesGameWindow(hwnd, tree.job) {
+					return centerWindow(ctx, hwnd, tree.job, class)
 				}
 			}
 		}
@@ -74,23 +74,20 @@ func belongsToGame(hwnd uintptr, job syscall.Handle) bool {
 	return ok != 0 && member != 0
 }
 
-func isGameWindow(hwnd uintptr, job syscall.Handle) bool {
+func matchesGameWindow(hwnd uintptr, job syscall.Handle) bool {
 	visible, _, _ := windowVisible.Call(hwnd)
-	if visible == 0 || !belongsToGame(hwnd, job) {
+	if !belongsToGame(hwnd, job) {
 		return false
 	}
 	owner, _, _ := windowOwner.Call(hwnd, 4)         // GW_OWNER
 	ex, _, _ := windowStyle.Call(hwnd, ^uintptr(19)) // GWL_EXSTYLE
-	if owner != 0 || ex&0x80 != 0 {
-		return false
-	}
 	// Ignore Java splash screens, GLFW helper windows and early loader progress.
 	var title [256]uint16
 	windowTitle.Call(hwnd, uintptr(unsafe.Pointer(&title[0])), uintptr(len(title)))
-	return strings.HasPrefix(syscall.UTF16ToString(title[:]), "Minecraft")
+	return isGameWindow(visible != 0, owner != 0, ex&0x80 != 0, syscall.UTF16ToString(title[:]))
 }
 
-func centerWindow(ctx context.Context, hwnd uintptr, job syscall.Handle) (bool, error) {
+func centerWindow(ctx context.Context, hwnd uintptr, job syscall.Handle, class string) (bool, error) {
 	if err := setThreadDPI.Find(); err != nil {
 		return false, fmt.Errorf("DPI context: %w", err)
 	}
@@ -110,21 +107,24 @@ func centerWindow(ctx context.Context, hwnd uintptr, job syscall.Handle) (bool, 
 	)
 	style, _, _ := windowStyle.Call(hwnd, ^uintptr(15)) // GWL_STYLE
 
-	if style&caption != caption || style&(maximized|minimized) != 0 {
-		return true, nil
-	}
 	var rect windowRect
 	if ok, _, err := windowBounds.Call(hwnd, uintptr(unsafe.Pointer(&rect))); ok == 0 {
 		return false, fmt.Errorf("window bounds: %w", err)
 	}
-	m, _, _ := windowMonitor.Call(hwnd, 2) // MONITOR_DEFAULTTONEAREST
+	var m uintptr
+	if class == "LWJGL" {
+		// LWJGL 2 uses the primary mode even when DPI scaling puts the window on another display.
+		m, _, _ = pointMonitor.Call(0, 1) // POINT{0,0}, MONITOR_DEFAULTTOPRIMARY
+	} else {
+		m, _, _ = windowMonitor.Call(hwnd, 2) // MONITOR_DEFAULTTONEAREST
+	}
 	var info monitorData
 	info.size = uint32(unsafe.Sizeof(info))
 	if ok, _, err := monitorInfo.Call(m, uintptr(unsafe.Pointer(&info))); ok == 0 {
 		return false, fmt.Errorf("monitor bounds: %w", err)
 	}
 	s, w := info.screen, info.work
-	if rect == s {
+	if skipCentering(style&caption == caption, style&maximized != 0, style&minimized != 0, rect == s) {
 		return true, nil
 	}
 	x, y := centeredOrigin(w.left, w.top, w.right, w.bottom, rect.right-rect.left, rect.bottom-rect.top)

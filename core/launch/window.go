@@ -2,10 +2,19 @@ package launch
 
 import (
 	"context"
+	"strings"
 	"time"
 )
 
 type windowWatch func(context.Context, *processTree) error
+
+func isGameWindow(visible, owned, tool bool, title string) bool {
+	return visible && !owned && !tool && strings.HasPrefix(title, "Minecraft")
+}
+
+func skipCentering(caption, maximized, minimized, fullscreen bool) bool {
+	return !caption || maximized || minimized || fullscreen
+}
 
 // centeredOrigin uses the outer window size, including the title bar.
 // Anchor oversized axes at the work area's leading edge.
@@ -32,7 +41,7 @@ func waitForWindow(ctx context.Context, attempt func() (bool, error)) error {
 	}
 }
 
-func (r *runner) startWindowWatch(tree *processTree, warn func(error)) func() {
+func (r *runner) startWindowWatch(tree *processTree) func() {
 	if r.watchWindow == nil {
 		return func() {}
 	}
@@ -40,8 +49,8 @@ func (r *runner) startWindowWatch(tree *processTree, warn func(error)) func() {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		if err := r.watchWindow(ctx, tree); err != nil && err != context.Canceled {
-			warn(err)
+		if err := r.watchWindow(ctx, tree); err != nil && err != context.Canceled && r.logf != nil {
+			r.logf("launch: cannot center game window: %v", err)
 		}
 	}()
 	// Join before closing the Job handle or publishing game.exited.

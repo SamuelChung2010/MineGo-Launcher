@@ -3,6 +3,8 @@ package launch
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -37,6 +39,8 @@ func TestWindowWatchLifecycle(t *testing.T) {
 			r := NewRunner(pub, RunnerOptions{}).(*runner)
 			joined := make(chan struct{})
 			attempts := 0
+			var logs []string
+			r.logf = func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }
 			r.watchWindow = func(ctx context.Context, _ *processTree) error {
 				defer close(joined)
 				if mode == "moved" || mode == "move failed" {
@@ -60,7 +64,7 @@ func TestWindowWatchLifecycle(t *testing.T) {
 					}
 				})
 			}
-			proc, id, err := r.Start(t.Context(), &Command{Path: testExe(t), Env: []string{helperEnvKey + "=1", helperModeKey + "=small-utf8"}}, "game")
+			proc, id, err := r.Start(t.Context(), &Command{gameWindow: true, Path: testExe(t), Env: []string{helperEnvKey + "=1", helperModeKey + "=small-utf8"}}, "game")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -76,21 +80,36 @@ func TestWindowWatchLifecycle(t *testing.T) {
 			if len(events) < 2 || events[0].Kind != event.GameStarted || events[len(events)-1].Kind != event.GameExited || events[len(events)-1].Err != nil {
 				t.Fatalf("bad lifecycle: %+v", events)
 			}
-			warnings := 0
+			gameLogs := 0
 			for _, e := range events {
 				if e.TaskID != id {
 					t.Fatalf("unexpected session %q", e.TaskID)
 				}
-				if e.Kind == event.GameLog && e.Log.Level == event.Warn {
-					warnings++
+				if e.Kind == event.GameLog {
+					gameLogs++
+					if e.Log == nil || e.Log.Level != event.Info || e.Log.Text != "a🙂b" {
+						t.Fatalf("unexpected game log: %+v", e.Log)
+					}
 				}
+			}
+			if gameLogs != 1 {
+				t.Fatalf("game logs=%d, want only helper output", gameLogs)
 			}
 			want := 0
 			if mode == "timeout" || mode == "move failed" {
 				want = 1
 			}
-			if warnings != want {
-				t.Fatalf("warnings=%d want %d", warnings, want)
+			if len(logs) != want {
+				t.Fatalf("warnings=%v want %d", logs, want)
+			}
+			if want == 1 {
+				reason := mode
+				if mode == "timeout" {
+					reason = context.DeadlineExceeded.Error()
+				}
+				if !strings.Contains(logs[0], reason) {
+					t.Fatalf("missing failure reason: %s", logs[0])
+				}
 			}
 			if (mode == "moved" || mode == "move failed") && attempts != 1 {
 				t.Fatalf("attempts=%d", attempts)
@@ -110,8 +129,9 @@ func TestKillDuringWindowWatchShutdown(t *testing.T) {
 		return ctx.Err()
 	}
 	proc, _, err := r.Start(t.Context(), &Command{
-		Path: testExe(t),
-		Env:  []string{helperEnvKey + "=1", helperModeKey + "=multiline", helperExitKey + "=42"},
+		gameWindow: true,
+		Path:       testExe(t),
+		Env:        []string{helperEnvKey + "=1", helperModeKey + "=multiline", helperExitKey + "=42"},
 	}, "game")
 	if err != nil {
 		t.Fatal(err)
@@ -134,5 +154,59 @@ func TestKillDuringWindowWatchShutdown(t *testing.T) {
 	last := events[len(events)-1]
 	if last.Kind != event.GameExited || last.Err == nil || last.Err.Code != "launch.exited" {
 		t.Fatalf("natural exit misreported: %+v", last)
+	}
+}
+
+func TestUnmarkedCommandSkipsWindowWatch(t *testing.T) {
+	r := NewRunner(newRecordingPublisher(), RunnerOptions{}).(*runner)
+	r.watchWindow = func(context.Context, *processTree) error { t.Error("started window watch for a processor"); return nil }
+	proc, _, err := r.Start(t.Context(), &Command{
+		Path: testExe(t), Env: []string{helperEnvKey + "=1", helperModeKey + "=small-utf8"},
+	}, "processor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := proc.Wait(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestGameWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		visible, owned, tool bool
+		title                string
+		want                 bool
+	}{
+		{"normal", true, false, false, "Minecraft 1.21.1", true},
+		{"hidden", false, false, false, "Minecraft", false},
+		{"owned", true, true, false, "Minecraft", false},
+		{"tool", true, false, true, "Minecraft", false},
+		{"loader", true, false, false, "Loading Minecraft", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := isGameWindow(tc.visible, tc.owned, tc.tool, tc.title); got != tc.want {
+				t.Fatalf("isGameWindow = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSkipCentering(t *testing.T) {
+	for _, tc := range []struct {
+		name                                            string
+		caption, maximized, minimized, fullscreen, want bool
+	}{
+		{"normal", true, false, false, false, false},
+		{"no caption", false, false, false, false, true},
+		{"maximized", true, true, false, false, true},
+		{"minimized", true, false, true, false, true},
+		{"covers screen", true, false, false, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := skipCentering(tc.caption, tc.maximized, tc.minimized, tc.fullscreen); got != tc.want {
+				t.Fatalf("skipCentering = %t, want %t", got, tc.want)
+			}
+		})
 	}
 }

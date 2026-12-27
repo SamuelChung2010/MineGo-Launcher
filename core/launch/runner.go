@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"strconv"
@@ -108,6 +109,7 @@ func NewRunner(pub event.Publisher, opts RunnerOptions) Runner {
 	}
 	return &runner{
 		watchWindow:      platformWindowWatch(),
+		logf:             log.Printf,
 		pub:              pub,
 		clock:            clock,
 		decoder:          decoder,
@@ -118,6 +120,7 @@ func NewRunner(pub event.Publisher, opts RunnerOptions) Runner {
 
 type runner struct {
 	watchWindow      windowWatch
+	logf             func(format string, args ...any)
 	pub              event.Publisher
 	clock            event.Clock
 	decoder          logDecoder
@@ -251,15 +254,10 @@ func (r *runner) Start(ctx context.Context, cmd *Command, name string) (Process,
 		done: make(chan struct{}),
 	}
 
-	stopWindowWatch := r.startWindowWatch(tree, func(err error) {
-		r.pub.Publish(event.Event{
-			Time: r.clock.Now(), Kind: event.GameLog, TaskID: sessionID, Name: name,
-			Log: &event.LogLine{
-				Level: event.Warn, Source: "game",
-				Text: "launch: cannot center game window: " + err.Error(),
-			},
-		})
-	})
+	stopWindowWatch := func() {}
+	if cmd.gameWindow {
+		stopWindowWatch = r.startWindowWatch(tree)
+	}
 	var pipesWG sync.WaitGroup
 	pipesWG.Add(2)
 	go func() {

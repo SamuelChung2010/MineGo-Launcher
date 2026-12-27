@@ -288,7 +288,7 @@ func (builder) Build(v *meta.ClientJSON, p platform.Platform, opt Options) (*Com
 		args = append(args, "--fullscreen")
 	}
 
-	return &Command{accessToken: opt.Account.AccessToken, Path: java, Args: args, Dir: gameDir}, nil
+	return &Command{gameWindow: true, accessToken: opt.Account.AccessToken, Path: java, Args: args, Dir: gameDir}, nil
 }
 
 // classpathEntries returns the classpath of v on p: every library that
