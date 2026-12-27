@@ -212,6 +212,7 @@ func newService(deps Deps) (*service, error) {
 			modloader.Quilt:        modloader.NewQuilt(client, netx.BMCLAPI),
 			modloader.Forge:        modloader.NewForge(client, netx.BMCLAPI, downloads, deps.Platform),
 			modloader.NeoForge:     modloader.NewNeoForge(client, netx.BMCLAPI, downloads, deps.Platform),
+			modloader.Cleanroom:    modloader.NewCleanroom(client, downloads, deps.Platform),
 		},
 		javas:              javas,
 		javaSlot:           make(chan struct{}, 1),
