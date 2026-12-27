@@ -107,6 +107,7 @@ func NewRunner(pub event.Publisher, opts RunnerOptions) Runner {
 		decoder = defaultLogDecoder()
 	}
 	return &runner{
+		watchWindow:      platformWindowWatch(),
 		pub:              pub,
 		clock:            clock,
 		decoder:          decoder,
@@ -116,6 +117,7 @@ func NewRunner(pub event.Publisher, opts RunnerOptions) Runner {
 }
 
 type runner struct {
+	watchWindow      windowWatch
 	pub              event.Publisher
 	clock            event.Clock
 	decoder          logDecoder
@@ -249,6 +251,15 @@ func (r *runner) Start(ctx context.Context, cmd *Command, name string) (Process,
 		done: make(chan struct{}),
 	}
 
+	stopWindowWatch := r.startWindowWatch(tree, func(err error) {
+		r.pub.Publish(event.Event{
+			Time: r.clock.Now(), Kind: event.GameLog, TaskID: sessionID, Name: name,
+			Log: &event.LogLine{
+				Level: event.Warn, Source: "game",
+				Text: "launch: cannot center game window: " + err.Error(),
+			},
+		})
+	})
 	var pipesWG sync.WaitGroup
 	pipesWG.Add(2)
 	go func() {
@@ -270,6 +281,7 @@ func (r *runner) Start(ctx context.Context, cmd *Command, name string) (Process,
 		// Wait for the main game process independently of pipe EOF so Wait()
 		// cannot hang indefinitely if a detached grandchild keeps stdout/stderr open.
 		waitErr := execCmd.Wait()
+		stopWindowWatch()
 
 		p.mu.Lock()
 		p.exited = true
