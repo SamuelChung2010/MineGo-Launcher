@@ -233,6 +233,7 @@ func TestContentHelpersPure(t *testing.T) {
 		{"1.21.4", "1.21.4", modloader.Vanilla},
 		{"1.21.4-fabric-0.16.10", "1.21.4", modloader.Fabric},
 		{"1.20.1-forge-47.3.0", "1.20.1", modloader.Forge},
+		{"1.12.2-cleanroom-0.7.21-alpha", "1.12.2", modloader.Cleanroom},
 		{"1.8.9-legacy-fabric-0.20.1", "1.8.9", modloader.LegacyFabric},
 		{"1.21.1-neoforge-21.1.77", "1.21.1", modloader.NeoForge},
 		{"1.20.1-quilt-0.27.0", "1.20.1", modloader.Quilt},
@@ -1243,4 +1244,19 @@ func TestCommunityPagesWiredToRealCoreWithSummaryTranslation(t *testing.T) {
 	})
 
 	assertCleanTester(t, tt)
+}
+
+func TestCleanroomModQuery(t *testing.T) {
+	m := NewModel(nil)
+	st := m.contentState(content.Mod)
+	st.queryLoader.Set(modloader.Cleanroom)
+	if q := m.buildContentQuery(content.Mod, st); q.GameVersion != "1.12.2" || q.Loader != modloader.Forge {
+		t.Fatalf("query: %+v", q)
+	}
+	for _, kind := range []modloader.Kind{modloader.Forge, modloader.Fabric, modloader.NeoForge} {
+		file := content.File{Loaders: []modloader.Kind{kind}, GameVersions: []string{"1.12.2"}}
+		if ok, _ := checkFileCompatibility(content.Mod, file, "1.12.2", modloader.Cleanroom); ok != (kind == modloader.Forge) {
+			t.Errorf("compatibility with %s", kind)
+		}
+	}
 }

@@ -94,6 +94,8 @@ func inferInstanceEnv(in instance.Instance, installed []meta.InstalledVersion) (
 	vid := in.VersionID
 	lower := strings.ToLower(vid)
 	switch {
+	case strings.HasPrefix(lower, "1.12.2-cleanroom-"):
+		return "1.12.2", modloader.Cleanroom
 	case strings.Contains(lower, "neoforge"):
 		loader = modloader.NeoForge
 		if gameVersion == "" {
@@ -156,7 +158,7 @@ func checkFileCompatibility(t content.ProjectType, f content.File, gameVersion s
 	if t == content.Mod && len(f.Loaders) > 0 {
 		if loader == modloader.Vanilla {
 			reasons = append(reasons, fmt.Sprintf("你选的是原版，安装这个 Mod 需要 %s。", formatFileLoaders(f.Loaders)))
-		} else if !slices.Contains(f.Loaders, loader) {
+		} else if !slices.Contains(f.Loaders, loader) && !(loader == modloader.Cleanroom && slices.Contains(f.Loaders, modloader.Forge)) {
 			reasons = append(reasons, fmt.Sprintf("你用的是 %s，这个 Mod 只支持 %s。", loader.Name(), formatFileLoaders(f.Loaders)))
 		}
 	}
@@ -369,17 +371,21 @@ func (m *Model) fetchContentFiles(t content.ProjectType, p content.Project) {
 		st.files.Set(files)
 	}
 
+	game, loader := "", modloader.Vanilla
+	if t == content.Mod && st.queryLoader.Peek() == modloader.Cleanroom {
+		game, loader = "1.12.2", modloader.Forge
+	}
 	post := m.getPost()
 	if post == nil {
 		defer cancel()
-		files, err := m.api.ContentFiles(reqCtx, p.Source, p.Type, p.ID, "", modloader.Vanilla)
+		files, err := m.api.ContentFiles(reqCtx, p.Source, p.Type, p.ID, game, loader)
 		apply(files, err)
 		return
 	}
 
 	go func(api core.API, proj content.Project, s uint64, ctx context.Context) {
 		defer cancel()
-		files, err := api.ContentFiles(ctx, proj.Source, proj.Type, proj.ID, "", modloader.Vanilla)
+		files, err := api.ContentFiles(ctx, proj.Source, proj.Type, proj.ID, game, loader)
 		if ctx.Err() != nil || st.isStaleFiles(s) {
 			return
 		}

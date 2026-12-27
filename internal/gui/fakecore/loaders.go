@@ -66,6 +66,10 @@ func (f *FakeCore) LoaderVersions(ctx context.Context, loader modloader.Kind, ga
 func demoLoaderVersions(loader modloader.Kind, game string) []modloader.Version {
 	var builds []string
 	switch loader {
+	case modloader.Cleanroom:
+		if game == "1.12.2" {
+			builds = []string{"0.7.21-alpha", "0.7.0-alpha"}
+		}
 	case modloader.LegacyFabric:
 		if game == "1.8.9" || game == "1.12.2" || game == "1.7.10" || game == "1.13.2" {
 			builds = []string{"0.20.1"}
@@ -90,7 +94,7 @@ func demoLoaderVersions(loader modloader.Kind, game string) []modloader.Version 
 			Loader:      loader,
 			GameVersion: game,
 			Version:     v,
-			Stable:      !strings.Contains(v, "beta"),
+			Stable:      !strings.Contains(v, "beta") && !strings.Contains(v, "alpha"),
 			Recommended: recommended,
 			Released:    daysAgo(9 + 37*i),
 		}

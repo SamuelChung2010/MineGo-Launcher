@@ -94,6 +94,7 @@ var (
 	legacyFabric = pair("#22685F", "#82DACA")
 	fabric       = pair("#805F30", "#EBC184")
 	forge        = pair("#395595", "#9BBDFF")
+	cleanroom    = pair("#066866", "#76DDD0")
 	neoForge     = pair("#914219", "#FFAC78")
 	quilt        = pair("#794491", "#DCACFF")
 )
@@ -291,6 +292,8 @@ func loaderBadge(name string) s.Attr {
 		return pill(tint(fabric), fabric)
 	case "Forge":
 		return pill(tint(forge), forge)
+	case "Cleanroom":
+		return pill(tint(cleanroom), cleanroom)
 	case "NeoForge":
 		return pill(tint(neoForge), neoForge)
 	case "Quilt":

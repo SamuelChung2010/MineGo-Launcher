@@ -330,6 +330,9 @@ func (m *Model) buildContentQuery(t content.ProjectType, st *contentPageState) c
 	}
 	if t == content.Mod {
 		q.Loader = st.queryLoader.Peek()
+		if q.Loader == modloader.Cleanroom {
+			q.GameVersion, q.Loader = "1.12.2", modloader.Forge
+		}
 	}
 	return q
 }
@@ -862,6 +865,9 @@ func (m *Model) contentListPage(t content.ProjectType) {
 							k := st.queryLoader.Get()
 							if k == modloader.Vanilla {
 								return "全部"
+							}
+							if k == modloader.Cleanroom {
+								return "Cleanroom (1.12.2)"
 							}
 							return k.Name()
 						}).Style(s.SingleLine(true))
