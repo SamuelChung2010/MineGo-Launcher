@@ -39,7 +39,7 @@ MineGo Launcher is an independent, free and open-source (MIT) launcher for Minec
 1. The user clicks "Microsoft sign-in". MineGo starts the OAuth 2.0 device code flow at `https://login.microsoftonline.com/consumers/oauth2/v2.0/` with scope `XboxLive.signin offline_access`, and shows the code together with the official Microsoft verification page (`https://www.microsoft.com/link`). The user signs in on Microsoft's own page in their browser. MineGo never sees, asks for or stores the password.
 2. MineGo exchanges the Microsoft token for an Xbox Live token (`user.auth.xboxlive.com`), then an XSTS token for `rp://api.minecraftservices.com/` (`xsts.auth.xboxlive.com`), then a Minecraft access token (`api.minecraftservices.com/authentication/login_with_xbox`).
 3. It checks ownership of Minecraft: Java Edition (`/entitlements/mcstore`) and reads the player profile (`/minecraft/profile`). The account is marked as verified only if both succeed. Clear errors are shown for an unapproved application, missing ownership, a missing profile, Xbox account problems and an expired refresh token.
-4. The Microsoft refresh token and the Minecraft access token are stored only in the operating system's credential store (Windows Credential Manager, macOS Keychain). They are never written to settings files, logs or events, and they are redacted from the recorded launch command. Tokens are refreshed and ownership is re-checked when a Microsoft account launches with an expiring token. If the refresh shows that the account no longer owns the game, has no profile, or the refresh token was revoked, the stored session is deleted, which also locks the offline names bound to it.
+4. The Microsoft refresh token and the Minecraft access token are stored only in the operating system's credential store (Windows Credential Manager, macOS Keychain, or Linux Secret Service via libsecret). They are never written to settings files, logs or events, and they are redacted from the recorded launch command. Tokens are refreshed and ownership is re-checked when a Microsoft account launches with an expiring token. If the refresh shows that the account no longer owns the game, has no profile, or the refresh token was revoked, the stored session is deleted, which also locks the offline names bound to it.
 
 **Skins and capes.** Verified players can upload a classic or slim PNG (64×64 or 64×32, up to 1 MiB), reset their skin, or select or hide an owned cape. Changes go exclusively through Minecraft Services. Avatars use only official textures from `https://textures.minecraft.net/`. Offline profiles and failed loads show the default avatar.
 
@@ -59,10 +59,10 @@ MineGo Launcher is an independent, free and open-source (MIT) launcher for Minec
 - **下载**：按元数据提供的大小与哈希校验后才落盘，支持断点续传、游戏版本安装取消后续装、源卡住时换源或报错，走系统代理或手动设置的代理。
   游戏本体、依赖库、资源文件与 Mojang Java 运行时默认优先通过 [BMCLAPI](https://bmclapidoc.bangbang93.com)（bangbang93）下载，失败时自动回退至 Mojang 官方服务器。
 - **界面**：自绘标题栏与像素字标题、页面切换动效；启动、版本、下载、任务、设置页；任务页显示总进度、速度、剩余文件与分步骤清单，下载结束弹出提示；外观可选跟随系统、浅色、深色。
-- **自动更新**（v0.4.0 起）：启动时自动检查 GitHub 上的最新正式版，在“更多”页安装；更新包通过签名校验才会安装，更新后第一次启动时，如果新版本在显示任何窗口前就异常退出，下次打开会自动换回旧版。
+- **自动更新**（v0.4.0 起）：启动时自动检查 GitHub 上的最新正式版，Windows/macOS 在“更多”页安装；更新包通过签名校验才会安装，更新后第一次启动时，如果新版本在显示任何窗口前就异常退出，下次打开会自动换回旧版。Linux 首批安装包仅提示下载。
 - **命令行**：`minego-cli` 可列出版本与 Java、安装原版、启动实例，用于测试与排错。
 
-**尚未提供**：代码签名与 Apple 公证、Linux 与 Intel Mac 的安装包。
+**尚未提供**：代码签名与 Apple 公证、Intel Mac、Linux ARM64 的安装包。Linux x64 打包已接入，实际是否有包以 Release 附件为准。
 
 ## 安装
 
@@ -71,15 +71,17 @@ MineGo Launcher is an independent, free and open-source (MIT) launcher for Minec
 - **Windows x64**：`minego-launcher-setup-<版本>-amd64.exe`，每用户安装，无需管理员权限。安装包未代码签名，SmartScreen 可能提示“未知发布者”。
 - **macOS Apple Silicon（实验性）**：`minego-launcher-<版本>-arm64.dmg`，需要 macOS 13 或更高版本。未经 Apple 公证，首次打开要在“系统设置 → 隐私与安全性”点“仍要打开”。
 
-v0.3.0 及更早的版本没有自动更新，需要手动安装一次新版本；账户与设置会保留，之后就能自动更新。
+- **Linux x64（实验性，发布页有对应附件时）**：需 GTK 4.14+（例如 Ubuntu 24.04、Debian 13），运行 AppImage 需可用的 FUSE；登录需要 libsecret、D-Bus 会话和 Secret Service 密钥环。下载 AppImage 或 tar.gz 与同版本 `install.sh`，按 [Linux 安装说明](docs/releases/linux-x64.md) 校验后运行。无需 WebKitGTK。Linux 暂不支持应用内安装更新。
+
+v0.3.0 及更早的版本没有自动更新，Windows/macOS 用户需要手动安装一次新版本；账户与设置会保留，之后就能自动更新。
 
 详细的校验、放行与卸载步骤见 [docs/releases/v0.4.0.md](docs/releases/v0.4.0.md)。
 
 ## 打包
 
-- 在 GitHub Actions 的 `main` 分支上手动运行 `Release (Alpha Packaging)` 工作流（`.github/workflows/release.yml`），会同时打包 Windows x64 和 macOS Apple Silicon，产物、许可证与 SHA256 在工作流的 artifact 中。更新签名私钥只在工作流的 `release` 环境里。
-- 除安装包外，两边都会多出 `*.tar.gz`、`update-*.json` 和可能的 `*.delta`。这些文件要和安装包一起上传到同一个 Release，否则已安装的版本检查不到更新（见 [ADR 0013](docs/decisions/0013-auto-update-mygo-updater.md)）。
-- Release 只上传安装包和上面的更新文件；许可证已在安装包内，SHA-256 由 GitHub 显示在附件旁，都不再单独上传。
+- 在 GitHub Actions 的 `main` 分支上手动运行 `Release (Alpha Packaging)` 工作流（`.github/workflows/release.yml`），会同时打包 Windows x64、macOS Apple Silicon 和 Linux x64，产物、许可证与 SHA256 在工作流的 artifact 中。更新签名私钥只在工作流的 `release` 环境里。
+- 除安装包外，各平台都会多出 `*.tar.gz`、`update-*.json` 和可能的 `*.delta`。这些文件要和安装包一起上传到同一个 Release，否则已安装的版本检查不到更新（见 [ADR 0013](docs/decisions/0013-auto-update-mygo-updater.md)）。
+- Linux 另需上传同次构建的 `install.sh`，供下载 tar.gz 的用户本地安装；AppImage 与 tar.gz 都是单独的签名产物，不能重新打包。Release 只上传安装包、Linux 安装脚本和上面的更新文件；许可证已在安装包内，SHA-256 由 GitHub 显示在附件旁，都不再单独上传。
 - Release 正文写给普通用户，保持简短，以 [v0.4.0](https://github.com/SamuelChung2010/MineGo-Launcher/releases/tag/v0.4.0) 为样板：最上面是各平台的下载链接，然后是几条主要变化、安装提示、指向 `docs/releases/` 完整说明的链接和非官方声明。
 
 ## 构建与运行

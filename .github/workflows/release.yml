@@ -235,3 +235,33 @@ jobs:
           path: dist/macos-arm64
           if-no-files-found: error
           retention-days: 30
+
+  package-linux-amd64:
+    name: Package Linux x64
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: release
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      # Before the signing key is in the environment.
+      - name: Download Go modules
+        run: go mod download
+
+      - name: Build AppImage, archive and update files
+        env:
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+        run: bash release/build-linux.sh
+
+      - name: Upload Linux x64 artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: minego-launcher-linux-amd64
+          path: dist/linux-amd64
+          if-no-files-found: error
+          retention-days: 30

@@ -33,11 +33,18 @@ v0.3.0 及更早的版本只能到 GitHub 发布页手动下载。MyGo 已经带
 
 ## 发布流程的变化
 
-1. `release.yml` 同时打包 Windows 和 macOS，并在 `release` 环境里签名。macOS 安装包不再在 Mac mini 上打，这样私钥不用放到开发机。
+1. `release.yml` 同时打包 Windows、macOS 和 Linux x64，并在 `release` 环境里签名。macOS 安装包不再在 Mac mini 上打，这样私钥不用放到开发机。
    只能在 `main` 上运行；缺少私钥或 `mygo.json` 中没有 `updates` 时直接失败。
-2. 除安装包和校验文件外，还要把两边的 `minego-launcher-<版本>-<平台>.tar.gz`、`update-<平台>.json` 和 `*.delta`（有的话）
-   上传到同一个草稿 Release，标签为 `v<版本>`。文件齐了再发布，并标为 Latest。
+2. 除安装包和校验文件外，还要把各平台的 `minego-launcher-<版本>-<平台>.tar.gz`、`update-<平台>.json` 和 `*.delta`（有的话）
+   上传到同一个草稿 Release，标签为 `v<版本>`。Linux 的 AppImage、tar.gz、同版本 `install.sh` 和清单须同时上传（清单含 AppImage 独立签名）；文件齐了再发布，并标为 Latest。
 3. 缺少某个平台的 `update-<平台>.json` 时，那个平台的用户检查不到更新，直到下一个完整的 Release。
+
+## Linux x64（#140）
+
+- MyGo beta.15 能生成 AppImage 与带目录安装能力的 tar.gz（另产出 `install.sh`）。AppImage 依靠 FUSE 挂载；两种方式均需要 GTK 4.14+，不需要 WebKitGTK。
+- 首批 Linux 包保留签名产物和版本检查，但**禁用应用内安装**：在“更多”页提示到正式发布页下载，没有“安装更新”入口；安装方法见 [Linux 安装说明](../releases/linux-x64.md)。只有两种方式的真实 Linux 桌面更新验收通过后，才考虑解除限制。云电脑的替代启动或文件校验不等价于真实 FUSE/桌面更新。
+- 账户令牌仍只写系统凭据库，Linux 使用 libsecret 和 Secret Service。未配置或无法访问密钥环时提示安装、启动或解锁，不采用文件或明文回退。
+- 不改变 Windows/macOS 的检查、安装、重启或回退规则。正式签名仍仅在 main 的 release 环境进行。
 
 ## v0.3.0 的用户
 

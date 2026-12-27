@@ -101,10 +101,15 @@ func (u *selfUpdater) Check(ctx context.Context) (*gui.Release, error) {
 	u.mu.Lock()
 	u.found = up
 	u.mu.Unlock()
-	return &gui.Release{Version: up.Version, Notes: up.Notes}, nil
+	return &gui.Release{Version: up.Version, Notes: up.Notes, DownloadOnly: runtime.GOOS == "linux"}, nil
 }
 
 func (u *selfUpdater) Install(ctx context.Context, progress func(done, total int64)) error {
+	// Linux replacement is not enabled until both installation types pass
+	// real-desktop acceptance (#140). Checking and signed artifacts remain.
+	if runtime.GOOS == "linux" {
+		return gui.ErrUpdatesDisabled
+	}
 	u.mu.Lock()
 	up := u.found
 	u.mu.Unlock()

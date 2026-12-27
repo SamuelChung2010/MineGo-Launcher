@@ -3,6 +3,7 @@ package gui
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -333,5 +334,18 @@ func TestLaunchBindsOfflineFirst(t *testing.T) {
 			}
 			assertCleanTester(t, tt)
 		})
+	}
+}
+
+func TestLinuxCredentialHint(t *testing.T) {
+	message := account.ErrCredentials.Error()
+	got := accountLoginError(message, true)
+	for _, want := range []string{"密钥环", "libsecret", "Secret Service", "不会将令牌保存为明文"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in %q", want, got)
+		}
+	}
+	if accountLoginError(message, false) != message || accountLoginError("网络错误", true) != "网络错误" {
+		t.Fatal("changed unrelated or non-Linux login error")
 	}
 }
