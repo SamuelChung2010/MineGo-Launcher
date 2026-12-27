@@ -345,6 +345,9 @@ func (m *Model) searchContent(t content.ProjectType) {
 	if !st.categoriesLoaded {
 		m.fetchContentCategories(t)
 	}
+	if t == content.Mod && st.queryLoader.Peek() == modloader.Cleanroom {
+		st.queryGameVersion.Set("1.12.2")
+	}
 	seq, reqCtx, cancel := st.beginSearch(m.baseContext())
 	q := m.buildContentQuery(t, st)
 

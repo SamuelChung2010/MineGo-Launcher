@@ -1246,6 +1246,43 @@ func TestCommunityPagesWiredToRealCoreWithSummaryTranslation(t *testing.T) {
 	assertCleanTester(t, tt)
 }
 
+func TestCleanroomSearchVersion(t *testing.T) {
+	for _, order := range []string{"loader first", "version first"} {
+		t.Run(order, func(t *testing.T) {
+			_, rec, m, tt := newContentTestHarness(t, fakecore.Options{})
+			press := func(label string) {
+				t.Helper()
+				if err := tt.Click(label); err != nil {
+					t.Fatal(err)
+				}
+			}
+			press("下载")
+			press("Mod")
+			waitUntil(t, tt, "initial mod search", func() bool { return tt.HasText("Sodium") })
+			selectLoader := func() {
+				press("加载器")
+				press("Cleanroom")
+			}
+			if order == "loader first" {
+				selectLoader()
+			}
+			clearAndType(t, tt, "筛选游戏版本", "1.21.1")
+			if order == "version first" {
+				selectLoader()
+			}
+			before := len(rec.Queries())
+			press("搜索")
+			waitUntil(t, tt, "Cleanroom search", func() bool { return len(rec.Queries()) > before })
+			q := rec.Queries()[before]
+			st := m.contentState(content.Mod)
+			if got := st.queryGameVersion.Peek(); got != "1.12.2" || got != q.GameVersion || q.Loader != modloader.Forge || st.queryLoader.Peek() != modloader.Cleanroom {
+				t.Fatalf("version field %q, loader %q, query %+v", got, st.queryLoader.Peek(), q)
+			}
+			assertCleanTester(t, tt)
+		})
+	}
+}
+
 func TestCleanroomModQuery(t *testing.T) {
 	m := NewModel(nil)
 	st := m.contentState(content.Mod)
