@@ -54,13 +54,14 @@ func Game(root, versionID string) (gameVersion string, loader modloader.Kind, er
 			return "", "", fmt.Errorf("content: decode version %s: %w", id, err)
 		}
 		for _, l := range v.Libraries {
+			k := libraryLoader(l.Name)
+			// Standalone Cleanroom profiles may have no parent or clientVersion.
+			if k == modloader.Cleanroom {
+				return "1.12.2", k, nil
+			}
 			// NeoForge 1.20.1, Legacy Fabric and Quilt also carry Forge and Fabric
 			// libraries, so they win over those.
-			k := libraryLoader(l.Name)
-			if loader == modloader.Cleanroom {
-				continue
-			}
-			if loader == modloader.Vanilla || k == modloader.Cleanroom || k == modloader.NeoForge || k == modloader.Quilt || (loader == modloader.Fabric && k == modloader.LegacyFabric) {
+			if loader == modloader.Vanilla || k == modloader.NeoForge || k == modloader.Quilt || (loader == modloader.Fabric && k == modloader.LegacyFabric) {
 				loader = cmp.Or(k, loader)
 			}
 		}

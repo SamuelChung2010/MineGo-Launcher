@@ -94,7 +94,7 @@ func inferInstanceEnv(in instance.Instance, installed []meta.InstalledVersion) (
 	vid := in.VersionID
 	lower := strings.ToLower(vid)
 	switch {
-	case strings.HasPrefix(lower, "1.12.2-cleanroom-"):
+	case strings.HasPrefix(lower, "cleanroom-") || strings.Contains(lower, "-cleanroom-"):
 		return "1.12.2", modloader.Cleanroom
 	case strings.Contains(lower, "neoforge"):
 		loader = modloader.NeoForge
