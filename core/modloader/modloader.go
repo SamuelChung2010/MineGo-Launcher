@@ -53,11 +53,12 @@ const (
 	Quilt        Kind = "quilt"
 	Forge        Kind = "forge"
 	NeoForge     Kind = "neoforge"
+	Cleanroom    Kind = "cleanroom"
 )
 
 // Kinds returns the loaders MineGo installs, in the order front ends show
 // them. Vanilla is not among them.
-func Kinds() []Kind { return []Kind{Fabric, Quilt, Forge, NeoForge, LegacyFabric} }
+func Kinds() []Kind { return []Kind{Fabric, Quilt, Forge, NeoForge, LegacyFabric, Cleanroom} }
 
 // Name is the loader's display name: "原版" for Vanilla, the kind itself for
 // a loader MineGo does not know.
@@ -73,6 +74,8 @@ func (k Kind) Name() string {
 		return "Quilt"
 	case Forge:
 		return "Forge"
+	case Cleanroom:
+		return "Cleanroom"
 	case NeoForge:
 		return "NeoForge"
 	}

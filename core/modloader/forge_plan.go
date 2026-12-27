@@ -45,7 +45,16 @@ func (p *forgeProvider) planLibraries(ctx context.Context, z *zip.Reader, profil
 			files = append(files, *file)
 		}
 	}
+	if profile.standalone {
+		fields["minegoStandalone"] = json.RawMessage("true")
+	}
 	for i, lib := range child.Libraries {
+		if profile.standalone && lib.Downloads != nil && lib.Downloads.Artifact == nil {
+			if err := validateCleanroomNatives(lib); err != nil {
+				return nil, nil, fmt.Errorf("native library %s: %w", lib.Name, err)
+			}
+			continue
+		}
 		art, _, err := p.planLibrary(ctx, z, profile, lib, root)
 		if err != nil {
 			return nil, nil, err
@@ -135,6 +144,8 @@ func (p *forgeProvider) planLibrary(ctx context.Context, z *zip.Reader, profile 
 		// and its extracted digest so the pipeline can verify the local file.
 		if base == "" {
 			switch {
+			case profile.standalone && strings.HasPrefix(rel, "com/cleanroommc/"):
+				base = cleanroomRepo
 			case strings.HasPrefix(rel, "net/minecraftforge/"):
 				base = "https://maven.minecraftforge.net"
 			case strings.HasPrefix(rel, "net/neoforged/"):

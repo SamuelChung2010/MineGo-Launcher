@@ -26,6 +26,7 @@ type forgeProfile struct {
 	Install     struct{ Minecraft, Path, FilePath string }
 	VersionInfo json.RawMessage
 	childJSON   []byte
+	standalone  bool // set by the Cleanroom provider after validation
 }
 
 type forgeProcessor struct {
