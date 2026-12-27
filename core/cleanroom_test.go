@@ -42,12 +42,17 @@ func TestIntegrationCleanroomInstallAndRepair(t *testing.T) {
 			parent := meta.ClientJSON{ID: base, MainClass: "vanilla.Main", Assets: "test", JavaVersion: &meta.JavaVersion{MajorVersion: 8},
 				Downloads:  map[string]meta.Download{"client": {SHA1: client.SHA1, Size: client.Size, URL: client.URL}},
 				AssetIndex: &meta.AssetIndex{ID: "test", SHA1: idx.SHA1, Size: idx.Size, URL: idx.URL}}
+			const universalName = "com.cleanroommc:cleanroom:" + version + ":universal"
 			lib := func(name string, data []byte) meta.Library {
 				path, err := meta.MavenPath(name)
 				if err != nil {
 					t.Fatal(err)
 				}
-				f := e.w.add(t, "libraries/"+path, "https://libraries.minecraft.net/"+path, data)
+				repo := "https://libraries.minecraft.net/"
+				if name == universalName {
+					repo = "https://repo.cleanroommc.com/releases/"
+				}
+				f := e.w.add(t, "libraries/"+path, repo+path, data)
 				return meta.Library{Name: name, Downloads: &meta.LibraryDownloads{Artifact: &meta.LibraryArtifact{Path: path, URL: f.URL, Size: f.Size, SHA1: f.SHA1}}}
 			}
 			for _, name := range []string{"org.lwjgl.lwjgl:lwjgl:2.9.4", "org.lwjgl.lwjgl:lwjgl_util:2.9.4", "org.lwjgl.lwjgl:lwjgl-platform:2.9.4", "oshi-project:oshi-core:1.1", "net.java.dev.jna:platform:3.4", "com.ibm.icu:icu4j-core-mojang:51", "old:extra-a:1", "old:extra-b:1"} {
@@ -60,7 +65,8 @@ func TestIntegrationCleanroomInstallAndRepair(t *testing.T) {
 			putGameFile(t, e.root, "versions/1.12.2/1.12.2.json", string(raw))
 
 			universal := []byte("test universal")
-			u := lib("com.cleanroommc:cleanroom:"+version+":universal", universal)
+			u := lib(universalName, universal)
+			universalURL := u.Downloads.Artifact.URL
 			u.Downloads.Artifact.URL = ""
 			const lwjgl = "org.lwjgl:lwjgl:3.4.3"
 			child := meta.ClientJSON{MainClass: main, MinecraftArguments: "--version ${version_name}",
@@ -136,6 +142,14 @@ func TestIntegrationCleanroomInstallAndRepair(t *testing.T) {
 				t.Fatalf("incomplete: %v", err)
 			}
 			checkGameFile(t, e.root, dir+"/natives/test.native", target.native)
+			universalPath := "libraries/" + u.Downloads.Artifact.Path
+			checkGameFile(t, e.root, universalPath, string(universal))
+			if n := e.w.requestsForURL(t, universalURL); n != 0 {
+				t.Fatalf("expected embedded universal, got %d requests", n)
+			}
+			if err := os.Remove(filepath.Join(e.root, universalPath)); err != nil {
+				t.Fatal(err)
+			}
 			if err := os.Remove(filepath.Join(e.root, "libraries", selected)); err != nil {
 				t.Fatal(err)
 			}
@@ -149,6 +163,10 @@ func TestIntegrationCleanroomInstallAndRepair(t *testing.T) {
 				t.Fatal(err)
 			}
 			checkGameFile(t, e.root, dir+"/natives/test.native", target.native)
+			if n := e.w.requestsForURL(t, universalURL); n != 1 {
+				t.Fatalf("repair requested %s %d times, want 1", universalURL, n)
+			}
+			checkGameFile(t, e.root, universalPath, string(universal))
 			if _, err := os.Stat(filepath.Join(e.root, "libraries", selected)); err != nil {
 				t.Fatal(err)
 			}
