@@ -88,8 +88,12 @@ func TestIntegrationCleanroomInstallAndRepair(t *testing.T) {
 
 			req := InstallRequest{GameVersion: base, Loader: modloader.Cleanroom, LoaderVersion: version}
 			install := func() error { return e.s.tasks.Wait(ctx, e.s.InstallGame(req)) }
-			if err := install(); err == nil || !strings.Contains(err.Error(), "Java 25") {
+			const advice = "请在设置中把 Java 改为自动选择，或指定符合要求的 Java。"
+			if err := install(); err == nil || !strings.Contains(err.Error(), "Java 25") || !strings.Contains(err.Error(), advice) {
 				t.Fatalf("low Java: %v", err)
+			}
+			if n := e.w.requestsTotal(); n != 0 {
+				t.Fatalf("low Java triggered %d requests before rejection", n)
 			}
 			if instances, err := e.s.Instances(ctx); err != nil || len(instances) != 0 {
 				t.Fatalf("after Java failure: %v %v", instances, err)
@@ -104,6 +108,18 @@ func TestIntegrationCleanroomInstallAndRepair(t *testing.T) {
 				exe := "bin/java" + platform.Current().ExecutableSuffix()
 				putGameFile(t, dir, exe, "fixture")
 				return filepath.Join(dir, exe)
+			}
+			if target.p.OS == platform.MacOS {
+				cfg.JavaPath = javaPath(25, platform.X86_64)
+				if err := e.s.SaveSettings(cfg); err != nil {
+					t.Fatal(err)
+				}
+				if err := install(); err == nil || !strings.Contains(err.Error(), "arm64") || !strings.Contains(err.Error(), advice) {
+					t.Fatalf("wrong architecture on install: %v", err)
+				}
+				if n := e.w.requestsTotal(); n != 0 {
+					t.Fatalf("wrong architecture triggered %d requests before rejection", n)
+				}
 			}
 			cfg.JavaPath = javaPath(26, target.p.Arch)
 			if err := e.s.SaveSettings(cfg); err != nil {
@@ -139,6 +155,11 @@ func TestIntegrationCleanroomInstallAndRepair(t *testing.T) {
 			want := runtimeRequirement(game.version, target.p)
 			if game.platform != target.p || want.Major != 25 || want.Component != "java-runtime-epsilon" || want.Platform != target.p || game.runtime.Major != 26 {
 				t.Fatalf("prepared %+v, requirement %+v", game, want)
+			}
+			newer := *game.version
+			newer.JavaVersion = &meta.JavaVersion{MajorVersion: 27}
+			if _, err := e.s.gameJava(task.Nop(ctx), &newer, cfg.JavaPath); err == nil || !strings.Contains(err.Error(), "Java 27") || !strings.Contains(err.Error(), advice) {
+				t.Fatalf("higher manifest requirement: %v", err)
 			}
 			opts := launch.Options{Root: "/game", Runtime: game.runtime, Account: account.Account{Name: "Test", UUID: "fixture"}}
 			cmd, err := e.s.commands.Build(game.version, game.platform, opts)
@@ -176,7 +197,7 @@ func TestIntegrationCleanroomInstallAndRepair(t *testing.T) {
 			}
 			if target.p.OS == platform.MacOS {
 				bad := javaPath(25, platform.X86_64)
-				if _, err := e.s.gameJava(task.Nop(ctx), game.version, bad); err == nil || !strings.Contains(err.Error(), "arm64") {
+				if _, err := e.s.gameJava(task.Nop(ctx), game.version, bad); err == nil || !strings.Contains(err.Error(), "arm64") || !strings.Contains(err.Error(), advice) {
 					t.Fatalf("wrong architecture: %v", err)
 				}
 				for _, v := range []*meta.ClientJSON{&parent, {ID: "1.12.2-forge", InheritsFrom: base, JavaVersion: parent.JavaVersion}} {

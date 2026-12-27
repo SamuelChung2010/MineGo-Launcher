@@ -165,13 +165,20 @@ func (s *service) prepare(h task.Handle, root, id, path string) (preparedGame, e
 // at least the declared major and the architecture of its native libraries.
 func (s *service) gameJava(h task.Handle, v *meta.ClientJSON, path string) (java.Runtime, error) {
 	req := runtimeRequirement(v, s.platform)
+	if path != "" && v.MainClass == "top.outlands.foundation.boot.Foundation" && v.InheritsFrom == "1.12.2" {
+		return s.manualCleanroomJava(h, req, path)
+	}
+	return s.ensureJava(h, req, path)
+}
+
+func (s *service) manualCleanroomJava(h task.Handle, req java.Requirement, path string) (java.Runtime, error) {
+	const advice = "请在设置中把 Java 改为自动选择，或指定符合要求的 Java。"
 	rt, err := s.ensureJava(h, req, path)
 	if err != nil {
-		return java.Runtime{}, err
+		return java.Runtime{}, fmt.Errorf("%w。%s", err, advice)
 	}
-	if path != "" && v.MainClass == "top.outlands.foundation.boot.Foundation" && v.InheritsFrom == "1.12.2" &&
-		(rt.Major < req.Major || rt.Arch != req.Platform.Arch) {
-		return java.Runtime{}, fmt.Errorf("Cleanroom 需要 %s Java %d 或更高版本，指定的是 %s Java %d", req.Platform.Arch, req.Major, rt.Arch, rt.Major)
+	if rt.Major < req.Major || rt.Arch != req.Platform.Arch {
+		return java.Runtime{}, fmt.Errorf("Cleanroom 需要 %s Java %d 或更高版本，指定的是 %s Java %d。%s", req.Platform.Arch, req.Major, rt.Arch, rt.Major, advice)
 	}
 	return rt, nil
 }
@@ -246,6 +253,13 @@ func (s *service) installVersion(h task.Handle, cfg settings.Settings, game stri
 	provider := s.providers[loader]
 	if provider == nil {
 		return fmt.Errorf("core: unavailable loader %q", loader)
+	}
+	// Reject incompatible overrides before downloading the game. The
+	// installed profile can require a higher major, so gameJava checks again.
+	if loader == modloader.Cleanroom && cfg.JavaPath != "" {
+		if _, err := s.manualCleanroomJava(h, java.RequirementFor(25, "", s.platform), cfg.JavaPath); err != nil {
+			return err
+		}
 	}
 	req := struct {
 		GameVersion, LoaderVersion string
