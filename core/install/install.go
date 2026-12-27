@@ -55,6 +55,8 @@ type Layer struct {
 // LayerPlan supplies the original inheriting profile and extra processor
 // dependencies. Generated lists files produced by Process instead of Fetch.
 type LayerPlan struct {
+	// Platform selects the child runtime's libraries. Nil uses the parent target.
+	Platform    *platform.Platform
 	VersionJSON []byte
 	Files       []download.File
 	Generated   map[string]string

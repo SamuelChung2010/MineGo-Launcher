@@ -82,6 +82,9 @@ func (v *vanilla) installLayer(ctx context.Context, req Request, parent *install
 	if plan == nil {
 		return errors.New("install: empty layer plan")
 	}
+	if plan.Platform != nil {
+		childReq.Platform = *plan.Platform
+	}
 	var child meta.ClientJSON
 	if err := json.Unmarshal(plan.VersionJSON, &child); err != nil {
 		return fmt.Errorf("install: parse layer profile: %w", err)

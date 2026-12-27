@@ -252,3 +252,46 @@ func TestResolveInheritanceDepthLimit(t *testing.T) {
 		t.Fatalf("expected ErrCircularInheritance on depth limit, got %v", err)
 	}
 }
+
+func TestStandaloneRuntime(t *testing.T) {
+	parent := mustRawJSON(t, `{"id":"base","mainClass":"vanilla","javaVersion":{"majorVersion":8},
+	"libraries":[{"name":"legacy:lwjgl:2"}],"logging":{"client":{}},
+	"assets":"index","assetIndex":{"id":"index","sha1":"hash","url":"index.json","size":30},
+	"downloads":{"client":{"url":"base.jar","sha1":"hash","size":20},"server":{"url":"server.jar"}}}`)
+	child := mustRawJSON(t, `{"id":"child","inheritsFrom":"base","jar":"base","minegoStandalone":true,
+	"mainClass":"custom","javaVersion":{"majorVersion":26},"minecraftArguments":"--custom",
+	"libraries":[{"name":"current:lwjgl:3"}],"downloads":{"client":{"url":"other.jar"}}}`)
+	resolve := func() (*ClientJSON, error) {
+		return ResolveInheritance(t.Context(), "child", func(_ context.Context, id string) (map[string]any, error) {
+			if id == "base" {
+				return parent, nil
+			}
+			return child, nil
+		})
+	}
+	v, err := resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(v.Libraries) != 1 || v.Libraries[0].Name != "current:lwjgl:3" || v.JavaVersion.MajorVersion != 26 ||
+		v.Logging != nil || v.Assets != "index" || len(v.Downloads) != 1 || v.Downloads["client"].URL != "base.jar" ||
+		child["downloads"].(map[string]any)["client"].(map[string]any)["url"] != "other.jar" {
+		t.Fatalf("standalone runtime: %+v", v)
+	}
+	for _, tc := range []struct {
+		doc  map[string]any
+		keys []string
+	}{
+		{parent, []string{"assets", "assetIndex", "downloads"}},
+		{child, []string{"inheritsFrom", "jar", "mainClass", "javaVersion", "libraries", "minecraftArguments"}},
+	} {
+		for _, key := range tc.keys {
+			old := tc.doc[key]
+			delete(tc.doc, key)
+			if _, err := resolve(); err == nil {
+				t.Errorf("accepted missing %s.%s", tc.doc["id"], key)
+			}
+			tc.doc[key] = old
+		}
+	}
+}
