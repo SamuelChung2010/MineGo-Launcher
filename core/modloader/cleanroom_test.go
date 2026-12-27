@@ -160,3 +160,40 @@ func TestIntegrationCleanroomPlan(t *testing.T) {
 		})
 	}
 }
+
+func TestCleanroomFirstThreadPreservesArguments(t *testing.T) {
+	const input = `{"minecraftArguments":"--game unchanged","arguments":{"game":["--keep"],"extra":true,"jvm":["-Dfirst=1","-XstartOnFirstThread",{"value":["-Dsecond=2","-XstartOnFirstThread"],"rules":[{"action":"allow","os":{"name":"osx"}}]},{"value":"-Dthird=3","extension":true}]}}`
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(input), &fields); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := cleanroomJVM(fields); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw := fields["arguments"]
+	if string(fields["minecraftArguments"]) != `"--game unchanged"` || !bytes.Contains(raw, []byte(`"game":["--keep"]`)) ||
+		!bytes.Contains(raw, []byte(`"extra":true`)) || !bytes.Contains(raw, []byte(`"extension":true`)) || bytes.Count(raw, []byte("-XstartOnFirstThread")) != 1 {
+		t.Fatalf("unexpected profile %s", raw)
+	}
+	var args meta.Arguments
+	if err := json.Unmarshal(raw, &args); err != nil {
+		t.Fatal(err)
+	}
+	for _, os := range []platform.OS{platform.MacOS, platform.Windows, platform.Linux} {
+		var got []string
+		for _, arg := range args.JVM {
+			if meta.ArgumentAllows(arg, platform.Platform{OS: os}, nil) {
+				got = append(got, arg.Value...)
+			}
+		}
+		want := "-Dfirst=1 -Dthird=3"
+		if os == platform.MacOS {
+			want = "-Dfirst=1 -Dsecond=2 -Dthird=3 -XstartOnFirstThread"
+		}
+		if strings.Join(got, " ") != want {
+			t.Errorf("%s: %q, want %q", os, got, want)
+		}
+	}
+}

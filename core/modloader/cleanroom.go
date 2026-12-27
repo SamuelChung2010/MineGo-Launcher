@@ -3,6 +3,7 @@ package modloader
 import (
 	"archive/zip"
 	"context"
+	"encoding/json"
 	"encoding/xml"
 	"fmt"
 	"io/fs"
@@ -162,4 +163,54 @@ func validateCleanroomNatives(lib meta.Library) error {
 		}
 	}
 	return nil
+}
+
+// Cleanroom declares FirstThreadOnMacOS in its MultiMC patch but omits
+// it from version.json. SDL needs Cocoa on the first thread. Keep the rule
+// in the profile so it is evaluated for the launch target, not the installer.
+func cleanroomJVM(fields map[string]json.RawMessage) error {
+	const flag = "-XstartOnFirstThread"
+	args := make(map[string]json.RawMessage)
+	if raw := fields["arguments"]; raw != nil && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &args); err != nil {
+			return err
+		}
+	}
+	var jvm []json.RawMessage
+	if raw := args["jvm"]; raw != nil {
+		if err := json.Unmarshal(raw, &jvm); err != nil {
+			return err
+		}
+	}
+	// Normalize an upstream copy even if it is unconditional or grouped
+	// with other values. Leave unrelated arguments and extensions untouched.
+	out := jvm[:0]
+	for _, raw := range jvm {
+		var arg meta.Argument
+		if err := json.Unmarshal(raw, &arg); err != nil {
+			return err
+		}
+		if slices.Contains(arg.Value, flag) {
+			arg.Value = slices.DeleteFunc(arg.Value, func(v string) bool { return v == flag })
+			if len(arg.Value) == 0 {
+				continue
+			}
+			var err error
+			raw, err = json.Marshal(arg)
+			if err != nil {
+				return err
+			}
+		}
+		out = append(out, raw)
+	}
+	rule, err := json.Marshal(meta.Argument{Value: []string{flag}, Rules: []meta.Rule{{Action: "allow", OS: &meta.OSRule{Name: string(platform.MacOS)}}}})
+	if err != nil {
+		return err
+	}
+	args["jvm"], err = json.Marshal(append(out, rule))
+	if err != nil {
+		return err
+	}
+	fields["arguments"], err = json.Marshal(args)
+	return err
 }

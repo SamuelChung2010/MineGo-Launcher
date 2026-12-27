@@ -140,9 +140,25 @@ func TestIntegrationCleanroomInstallAndRepair(t *testing.T) {
 			if game.platform != target.p || want.Major != 25 || want.Component != "java-runtime-epsilon" || want.Platform != target.p || game.runtime.Major != 26 {
 				t.Fatalf("prepared %+v, requirement %+v", game, want)
 			}
-			cmd, err := e.s.commands.Build(game.version, game.platform, launch.Options{Root: "/game", Runtime: game.runtime, Account: account.Account{Name: "Test", UUID: "fixture"}})
+			opts := launch.Options{Root: "/game", Runtime: game.runtime, Account: account.Account{Name: "Test", UUID: "fixture"}}
+			cmd, err := e.s.commands.Build(game.version, game.platform, opts)
 			if err != nil {
 				t.Fatal(err)
+			}
+			// Compare the whole command with the original legacy profile. This
+			// includes the generated -cp, library path and expanded game args.
+			before := *game.version
+			before.Arguments = nil
+			reference, err := e.s.commands.Build(&before, game.platform, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantArgs := reference.Args
+			if target.p.OS == platform.MacOS {
+				wantArgs = append([]string{"-XstartOnFirstThread"}, wantArgs...)
+			}
+			if !slices.Equal(cmd.Args, wantArgs) {
+				t.Fatalf("Cleanroom command %q, want %q", cmd.Args, wantArgs)
 			}
 			cp := slices.Index(cmd.Args, "-cp")
 			if cp < 0 || !slices.Contains(cmd.Args, main) {

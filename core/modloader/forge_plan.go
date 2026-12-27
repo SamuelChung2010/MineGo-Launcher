@@ -47,6 +47,9 @@ func (p *forgeProvider) planLibraries(ctx context.Context, z *zip.Reader, profil
 	}
 	if profile.standalone {
 		fields["minegoStandalone"] = json.RawMessage("true")
+		if err := cleanroomJVM(fields); err != nil {
+			return nil, nil, fmt.Errorf("Cleanroom JVM arguments: %w", err)
+		}
 	}
 	for i, lib := range child.Libraries {
 		if profile.standalone && lib.Downloads != nil && lib.Downloads.Artifact == nil {
