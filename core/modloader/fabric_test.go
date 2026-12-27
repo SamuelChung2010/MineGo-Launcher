@@ -189,6 +189,35 @@ func TestUnsupportedLoaderGame(t *testing.T) {
 	}
 }
 
+// Meta advertises builds even when vanilla supplies a conflicting asm-all.
+func TestLegacyFabricASMConflict(t *testing.T) {
+	list := readFixture(t, "testdata/legacy-list.json")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write(list)
+	}))
+	defer server.Close()
+	mirror := localSources(server.URL)
+	legacy := NewLegacyFabric(server.Client(), mirror)
+	for _, game := range []string{"1.3.1", "1.4.7", "1.5", "1.5.1", "1.5.2"} {
+		if vs, err := legacy.Versions(t.Context(), game); err != nil || len(vs) != 0 {
+			t.Errorf("Legacy Fabric on %s: got %v, %v; want no builds", game, vs, err)
+		}
+	}
+	for _, tc := range []struct {
+		provider Provider
+		game     string
+	}{
+		{legacy, "1.6.1"},
+		{legacy, "1.12.2"},
+		{NewFabric(server.Client(), mirror), "1.5.2"},
+		{NewQuilt(server.Client(), mirror), "1.5.2"},
+	} {
+		if vs, err := tc.provider.Versions(t.Context(), tc.game); err != nil || len(vs) != 2 {
+			t.Errorf("%s on %s: got %v, %v; want both builds", tc.provider.Kind(), tc.game, vs, err)
+		}
+	}
+}
+
 // Legacy Fabric Meta v2, 1.8.9 (list trimmed to the first two loader entries).
 func TestLegacyFabricMeta(t *testing.T) {
 	mux := http.NewServeMux()

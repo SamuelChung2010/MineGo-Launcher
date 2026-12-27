@@ -42,6 +42,11 @@ func (m loaderMeta) compatible(ctx context.Context, game string) ([]metaRelease,
 	if !validMetaSegment(game) {
 		return nil, fmt.Errorf("modloader: invalid game version %q", game)
 	}
+	// Vanilla 1.3 through 1.5.2 bundles asm-all 4.1. Legacy Fabric's
+	// loader aborts on duplicate ASM classes even though Meta lists builds.
+	if m.kind == LegacyFabric && compareBuildParts(game, "1.3") >= 0 && compareBuildParts(game, "1.5.2") <= 0 {
+		return []metaRelease{}, nil
+	}
 	return fetchMeta(ctx, m, "/"+url.PathEscape(game), func(data []byte) ([]metaRelease, error) {
 		var rows []struct{ Loader metaRelease }
 		if err := json.Unmarshal(data, &rows); err != nil {
