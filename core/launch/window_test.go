@@ -39,6 +39,10 @@ func TestWindowWatchLifecycle(t *testing.T) {
 			attempts := 0
 			r.watchWindow = func(ctx context.Context, _ *processTree) error {
 				defer close(joined)
+				if mode == "moved" || mode == "move failed" {
+					// Exercise the attempt even if the helper has already exited.
+					ctx = t.Context()
+				}
 				if mode == "timeout" {
 					expired, cancel := context.WithDeadline(context.Background(), time.Time{})
 					defer cancel()
@@ -92,5 +96,43 @@ func TestWindowWatchLifecycle(t *testing.T) {
 				t.Fatalf("attempts=%d", attempts)
 			}
 		})
+	}
+}
+
+func TestKillDuringWindowWatchShutdown(t *testing.T) {
+	pub := newRecordingPublisher()
+	r := NewRunner(pub, RunnerOptions{}).(*runner)
+	stopping, release := make(chan struct{}), make(chan struct{})
+	r.watchWindow = func(ctx context.Context, _ *processTree) error {
+		<-ctx.Done()
+		close(stopping)
+		<-release
+		return ctx.Err()
+	}
+	proc, _, err := r.Start(t.Context(), &Command{
+		Path: testExe(t),
+		Env:  []string{helperEnvKey + "=1", helperModeKey + "=multiline", helperExitKey + "=42"},
+	}, "game")
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-stopping:
+	case <-time.After(15 * time.Second):
+		close(release)
+		t.Fatal("watcher not canceled on exit")
+	}
+	err = proc.Kill()
+	close(release)
+	if err != nil {
+		t.Error(err)
+	}
+	if proc.Wait() == nil {
+		t.Fatal("expected nonzero exit")
+	}
+	events := pub.snapshot()
+	last := events[len(events)-1]
+	if last.Kind != event.GameExited || last.Err == nil || last.Err.Code != "launch.exited" {
+		t.Fatalf("natural exit misreported: %+v", last)
 	}
 }

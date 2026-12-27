@@ -281,12 +281,12 @@ func (r *runner) Start(ctx context.Context, cmd *Command, name string) (Process,
 		// Wait for the main game process independently of pipe EOF so Wait()
 		// cannot hang indefinitely if a detached grandchild keeps stdout/stderr open.
 		waitErr := execCmd.Wait()
-		stopWindowWatch()
 
 		p.mu.Lock()
 		p.exited = true
 		wasKilled := p.killed
 		p.mu.Unlock()
+		stopWindowWatch()
 
 		// Give pipe readers a bounded window to drain any final buffered output
 		// from the exited game, then force-close readers if a descendant still
