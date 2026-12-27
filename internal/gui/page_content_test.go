@@ -233,6 +233,7 @@ func TestContentHelpersPure(t *testing.T) {
 		{"1.21.4", "1.21.4", modloader.Vanilla},
 		{"1.21.4-fabric-0.16.10", "1.21.4", modloader.Fabric},
 		{"1.20.1-forge-47.3.0", "1.20.1", modloader.Forge},
+		{"1.8.9-legacy-fabric-0.20.1", "1.8.9", modloader.LegacyFabric},
 		{"1.21.1-neoforge-21.1.77", "1.21.1", modloader.NeoForge},
 		{"1.20.1-quilt-0.27.0", "1.20.1", modloader.Quilt},
 	} {

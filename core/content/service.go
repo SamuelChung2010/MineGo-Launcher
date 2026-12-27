@@ -167,7 +167,9 @@ func (s *Service) Search(ctx context.Context, q Query) (*SearchResult, error) {
 			return s.modrinth.search(ctx, q, mrCategories)
 		}})
 	}
-	if (q.Source == AllSources || q.Source == CurseForge) && (q.Category == "" || len(cfCategories) > 0) {
+	// CurseForge has no Legacy Fabric filter. Omitting it would return unrelated mods.
+	skipCurseForge := q.Type == Mod && q.Loader == modloader.LegacyFabric
+	if !skipCurseForge && (q.Source == AllSources || q.Source == CurseForge) && (q.Category == "" || len(cfCategories) > 0) {
 		jobs = append(jobs, job{CurseForge, func(ctx context.Context) (*SearchResult, error) {
 			return s.curseforge.searchCategories(ctx, q, cfCategories)
 		}})
@@ -273,6 +275,9 @@ func (s *Service) projectFiles(ctx context.Context, source Source, t ProjectType
 	case Modrinth:
 		return s.modrinth.files(ctx, t, projectID, gameVersion, loader)
 	case CurseForge:
+		if t == Mod && loader == modloader.LegacyFabric {
+			return []File{}, nil
+		}
 		return s.curseforge.files(ctx, t, projectID, gameVersion, loader, maxPages)
 	}
 	return nil, fmt.Errorf("content: unknown source %q", source)

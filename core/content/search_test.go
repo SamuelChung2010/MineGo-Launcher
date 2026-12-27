@@ -621,3 +621,31 @@ func TestImageCacheEvictsLeastRecentlyUsed(t *testing.T) {
 }
 
 func iconURL(f *fakeMCIM, n int) string { return f.srv.URL + "/icon.png?n=" + string(rune('0'+n)) }
+
+func TestLegacyFabricFilters(t *testing.T) {
+	f := searchFake(t)
+	const path = "/modrinth/v2/project/demo/version"
+	f.json(path, "[]")
+	s := f.service("")
+	if _, err := s.Search(t.Context(), Query{Type: Mod, Loader: modloader.LegacyFabric}); err != nil {
+		t.Fatal(err)
+	}
+	if f.count(cfSearch) != 0 || f.queries(mrSearch)[0].Get("facets") != `[["project_type:mod"],["categories:legacy-fabric"]]` {
+		t.Fatal("incorrect Legacy Fabric search")
+	}
+	if _, err := s.Files(t.Context(), Modrinth, Mod, "demo", "1.8.9", modloader.LegacyFabric); err != nil {
+		t.Fatal(err)
+	}
+	if f.queries(path)[0].Get("loaders") != `["legacy-fabric"]` {
+		t.Fatal("incorrect file filter")
+	}
+	if files, err := s.Files(t.Context(), CurseForge, Mod, "123", "1.8.9", modloader.LegacyFabric); err != nil || len(files) != 0 {
+		t.Fatalf("CurseForge: %v %v", files, err)
+	}
+	for _, tag := range []string{"legacy-fabric", "fabric", "unknown"} {
+		file := File{Channel: Release, Loaders: loaderKinds([]string{tag})}
+		if compatibleDependencyFile(Mod, file, modloader.LegacyFabric) != (tag == "legacy-fabric") {
+			t.Errorf("unexpected compatibility for %s", tag)
+		}
+	}
+}

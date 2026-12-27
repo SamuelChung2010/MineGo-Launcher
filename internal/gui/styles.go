@@ -91,6 +91,7 @@ var (
 	infoInk      = pair("#005C76", "#74DEFA")
 	warningInk   = pair("#7D4905", "#FFD18A")
 	dangerInk    = pair("#A3222A", "#FF969A")
+	legacyFabric = pair("#22685F", "#82DACA")
 	fabric       = pair("#805F30", "#EBC184")
 	forge        = pair("#395595", "#9BBDFF")
 	neoForge     = pair("#914219", "#FFAC78")
@@ -284,6 +285,8 @@ var (
 
 func loaderBadge(name string) s.Attr {
 	switch name {
+	case "Legacy Fabric":
+		return pill(tint(legacyFabric), legacyFabric)
 	case "Fabric":
 		return pill(tint(fabric), fabric)
 	case "Forge":

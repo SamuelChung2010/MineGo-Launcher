@@ -338,7 +338,7 @@ func loaderKinds(tags []string) []modloader.Kind {
 	var out []modloader.Kind
 	for _, t := range tags {
 		switch k := modloader.Kind(t); k {
-		case modloader.Fabric, modloader.Quilt, modloader.Forge, modloader.NeoForge:
+		case modloader.LegacyFabric, modloader.Fabric, modloader.Quilt, modloader.Forge, modloader.NeoForge:
 			if !slices.Contains(out, k) {
 				out = append(out, k)
 			}

@@ -101,6 +101,11 @@ func inferInstanceEnv(in instance.Instance, installed []meta.InstalledVersion) (
 				gameVersion = vid[:len(before)]
 			}
 		}
+	case strings.Contains(lower, "legacy-fabric"):
+		loader = modloader.LegacyFabric
+		if before, _, ok := strings.Cut(lower, "-legacy-fabric"); gameVersion == "" && ok && before != "" {
+			gameVersion = vid[:len(before)]
+		}
 	case strings.Contains(lower, "fabric"):
 		loader = modloader.Fabric
 		if gameVersion == "" {
@@ -144,6 +149,9 @@ func checkFileCompatibility(t content.ProjectType, f content.File, gameVersion s
 	var reasons []string
 	if len(f.GameVersions) > 0 && !slices.Contains(f.GameVersions, gameVersion) {
 		reasons = append(reasons, fmt.Sprintf("文件适用于 %s，你选的是 %s。", formatVersionRange(f.GameVersions), gameVersion))
+	}
+	if t == content.Mod && loader == modloader.LegacyFabric && len(f.Loaders) == 0 {
+		reasons = append(reasons, "文件未标明支持 Legacy Fabric。")
 	}
 	if t == content.Mod && len(f.Loaders) > 0 {
 		if loader == modloader.Vanilla {
