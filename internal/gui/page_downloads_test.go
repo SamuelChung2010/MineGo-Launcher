@@ -804,3 +804,19 @@ func TestTaskEndToastsLeaveTaskManagerUsable(t *testing.T) {
 	}
 	assertCleanTester(t, tt)
 }
+
+func TestStoppedTaskStepHistory(t *testing.T) {
+	stages := []string{"plan", "download", "post-process", "java"}
+	for _, state := range []string{"failed", "cancelled"} {
+		row := TaskRow{State: state, Stage: "java"}
+		for _, stage := range stages[:3] {
+			if got := computeStepDisplay(row, stages, stage); got != (stepDisplay{State: stepQueued, Status: "•"}) {
+				t.Errorf("%s unseen %s: %+v", state, stage, got)
+			}
+		}
+		row.Stages = []string{"plan", "java"}
+		if got := computeStepDisplay(row, stages, "plan"); got != (stepDisplay{State: stepDone, Status: "✓"}) {
+			t.Errorf("%s recorded plan: %+v", state, got)
+		}
+	}
+}
