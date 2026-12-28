@@ -28,6 +28,7 @@ type installPlan struct {
 	parents    map[string]struct{} // only makePlan enables parent deduplication
 	natives    []nativeArchive
 	assetIndex *assetPlan
+	generated  []meta.LibraryArtifact // local processor outputs, never fetched
 }
 
 type nativeArchive struct {
@@ -70,6 +71,9 @@ func (v *vanilla) makePlan(ctx context.Context, req Request, dir string) (*insta
 	if err := v.planLibraries(ctx, req, p); err != nil {
 		return nil, err
 	}
+	if err := p.verifyGenerated(ctx, req.Root); err != nil {
+		return nil, err
+	}
 	if log, ok := version.Logging["client"]; ok {
 		if !pathSegment(log.File.ID) {
 			return nil, fmt.Errorf("install: invalid log configuration ID %q", log.File.ID)
@@ -96,7 +100,14 @@ func (v *vanilla) planLibraries(ctx context.Context, req Request, p *installPlan
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if lib.Artifact != nil || lib.Library.Downloads == nil || len(lib.Library.Natives) == 0 {
+		if lib.Artifact != nil && lib.Artifact.URL == "minego:processor" {
+			art := *lib.Artifact
+			rel, err := meta.MavenPath(lib.Library.Name)
+			if err != nil || rel != art.Path || !validSHA1(art.SHA1) || art.Size < 0 || p.Version.InheritsFrom == "" {
+				return fmt.Errorf("install: invalid processor library %q", lib.Library.Name)
+			}
+			p.generated = append(p.generated, art)
+		} else if lib.Artifact != nil || lib.Library.Downloads == nil || len(lib.Library.Natives) == 0 {
 			if err := p.addLibrary(libraries, lib.Library.URL, lib.Path, lib.Artifact, v.mirror.Candidates); err != nil {
 				return fmt.Errorf("install: plan library %q: %w", lib.Library.Name, err)
 			}
@@ -121,6 +132,32 @@ func (v *vanilla) planLibraries(ctx context.Context, req Request, p *installPlan
 		}
 	}
 	return ctx.Err()
+}
+
+// A repair has no installer to replay. Check the local file before launch
+// and direct the user to reinstall the loader if it needs regeneration.
+func (p *installPlan) verifyGenerated(ctx context.Context, root string) error {
+	for _, art := range p.generated {
+		path, err := gamePath(root, "libraries/"+art.Path)
+		if err != nil {
+			return err
+		}
+		info, err := os.Lstat(path)
+		if err != nil {
+			return fmt.Errorf("install: processor output %q unavailable, reinstall the loader: %w", art.Path, err)
+		}
+		if !info.Mode().IsRegular() || art.Size > 0 && info.Size() != art.Size {
+			return fmt.Errorf("install: invalid processor output %q, reinstall the loader", art.Path)
+		}
+		hash, err := fsutil.HashFile(ctx, path)
+		if err != nil {
+			return fmt.Errorf("install: verify processor output %q: %w", art.Path, err)
+		}
+		if !strings.EqualFold(hash.SHA1, art.SHA1) {
+			return fmt.Errorf("install: processor output %q SHA-1 mismatch, reinstall the loader", art.Path)
+		}
+	}
+	return nil
 }
 
 func (p *installPlan) addLibrary(base, mavenURL, rel string, artifact *meta.LibraryArtifact, candidates func(string) []string) error {
