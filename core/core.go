@@ -115,9 +115,10 @@ type API interface {
 	Settings() (settings.Settings, error)
 	SaveSettings(s settings.Settings) error
 
-	// SearchContent searches mods, modpacks, data packs, resource packs and
-	// shaders (package content). With content.AllSources it still answers
-	// when one source fails, naming it in SearchResult.Failed.
+	// SearchContent searches mods, modpacks, data packs, resource packs,
+	// shaders and maps. AllSources queries only CurseForge for maps.
+	// If one platform answers and another fails, SearchResult.Failed
+	// names the failed platform.
 	SearchContent(ctx context.Context, q content.Query) (*content.SearchResult, error)
 	// ContentCategories lists the categories a search of project type t can
 	// filter by: each top-level category followed by its children, in the
@@ -131,8 +132,8 @@ type API interface {
 	// fetches it with its own HTTP client, keeps it in a disk cache under
 	// Paths.Cache and caps its size: front ends never use the network.
 	Image(ctx context.Context, url string) ([]byte, error)
-	// InstallContent starts installing a file into an instance (see
-	// ContentRequest).
+	// InstallContent starts installing a file into an instance. Maps become
+	// new saves (see ContentRequest).
 	InstallContent(req ContentRequest) task.ID
 	// InstallModpack starts installing a modpack as a new instance (see
 	// ModpackRequest).
@@ -161,8 +162,9 @@ type InstallRequest struct {
 }
 
 // ContentRequest is what InstallContent installs. The file is verified (size
-// and every hash it has) before it is put in place; a file of the same name
-// that is already there is not downloaded again.
+// and every hash it has). Maps are extracted to a fresh folder under saves/
+// without installing dependencies. Other files already present by name
+// are skipped.
 type ContentRequest struct {
 	// InstanceID is the instance whose game directory receives the file.
 	InstanceID string `json:"instanceId"`

@@ -54,6 +54,12 @@ func (f *FakeCore) SearchContent(ctx context.Context, q content.Query) (*content
 		sources = []content.Source{q.Source}
 	}
 	res := &content.SearchResult{Projects: []content.Project{}}
+	if q.Type == content.Map {
+		if q.Source == content.Modrinth {
+			return res, nil
+		}
+		sources = []content.Source{content.CurseForge}
+	}
 	limit := q.Limit
 	if limit <= 0 {
 		limit = content.DefaultLimit
@@ -587,6 +593,7 @@ func pageURL(src content.Source, t content.ProjectType, slug string) string {
 		content.Datapack:     "data-packs",
 		content.ResourcePack: "texture-packs",
 		content.Shader:       "shaders",
+		content.Map:          "worlds",
 	}[t]
 	return "https://www.curseforge.com/minecraft/" + class + "/" + slug
 }

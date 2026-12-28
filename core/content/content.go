@@ -1,6 +1,6 @@
 // Package content defines MineGo's community content: mods, modpacks, data
-// packs, resource packs and shaders published on Modrinth and CurseForge,
-// searched and downloaded through MCIM, the mirror of both (ADR 0009).
+// packs, resource packs and shaders on both platforms and maps on CurseForge,
+// searched and downloaded through MCIM, the Modrinth and CurseForge mirror (ADR 0009).
 //
 // This file is the shared contract (task #49, AGENTS.md §5): the types front
 // ends see through core.API. The Modrinth and CurseForge clients, search
@@ -44,7 +44,7 @@ func (s Source) Name() string {
 	return string(s)
 }
 
-// ProjectType is what a project is. The values are Modrinth's project types.
+// ProjectType is what a project is. Map is exclusive to CurseForge.
 type ProjectType string
 
 // The project types.
@@ -54,11 +54,12 @@ const (
 	Datapack     ProjectType = "datapack"
 	ResourcePack ProjectType = "resourcepack"
 	Shader       ProjectType = "shader"
+	Map          ProjectType = "map"
 )
 
 // ProjectTypes returns every project type, in the order front ends show them.
 func ProjectTypes() []ProjectType {
-	return []ProjectType{Mod, Modpack, Datapack, ResourcePack, Shader}
+	return []ProjectType{Mod, Modpack, Datapack, ResourcePack, Shader, Map}
 }
 
 // Name is the type's display name.
@@ -74,6 +75,8 @@ func (t ProjectType) Name() string {
 		return "资源包"
 	case Shader:
 		return "光影包"
+	case Map:
+		return "地图"
 	}
 	return string(t)
 }

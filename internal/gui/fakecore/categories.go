@@ -104,6 +104,8 @@ func demoCategories(t content.ProjectType) []content.Category {
 		return demoModpackCategories
 	case content.ResourcePack:
 		return demoResourcePackCategories
+	case content.Map:
+		return content.Categories(t)
 	case content.Shader:
 		return demoShaderCategories
 	}

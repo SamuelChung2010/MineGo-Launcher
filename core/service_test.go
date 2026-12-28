@@ -902,3 +902,27 @@ func TestLaunchReportsInvalidPlayer(t *testing.T) {
 		t.Errorf("Wait: %v, want invalid player name", err)
 	}
 }
+
+func TestMapsAreSearchableButNotManaged(t *testing.T) {
+	s := newTestService(t)
+	cfg := settings.Defaults()
+	cfg.GameRoot = t.TempDir()
+	if err := s.SaveSettings(cfg); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	const id = "maps"
+	if err := s.SaveInstance(ctx, instance.Instance{ID: id, Name: id, VersionID: "1.21"}); err != nil {
+		t.Fatal(err)
+	}
+	if cats, err := s.ContentCategories(ctx, content.Map); err != nil || len(cats) != 7 {
+		t.Fatalf("map categories: %v %v", cats, err)
+	}
+	_, listErr := s.InstalledContent(ctx, id, content.Map, "")
+	_, dirErr := s.ContentDirectory(ctx, id, content.Map, "")
+	for _, err := range []error{listErr, dirErr, s.SetContentEnabled(ctx, id, content.Map, "", "map.zip", false), s.DeleteContent(ctx, id, content.Map, "", "map.zip")} {
+		if err == nil || !strings.Contains(err.Error(), "map management") {
+			t.Errorf("expected map management error, got %v", err)
+		}
+	}
+}

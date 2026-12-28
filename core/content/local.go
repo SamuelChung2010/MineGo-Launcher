@@ -22,6 +22,9 @@ const disabledPacks = ".minego-disabled-datapacks"
 // localBase opens the install target, or its parent world for data packs
 // so a move between the two folders stays confined to that world.
 func localBase(gameRoot, gameDir string, t ProjectType, world string, create bool) (*os.Root, error) {
+	if t == Map {
+		return nil, errors.New("content: installed map management is not supported")
+	}
 	if _, err := fsutil.Within(gameRoot, gameDir); err != nil {
 		return nil, err
 	}
