@@ -1,36 +1,83 @@
 # MineGo Launcher
 
+**免费、开源、轻量的 Minecraft Java 版启动器。** 装游戏、装模组、下地图，都在一个窗口里完成。
+
 > MineGo Launcher 不是 Minecraft 官方产品，未经 Mojang 或 Microsoft 批准，也与其无关。
 > NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.
 
-轻量、跨平台、开源的 Minecraft Java 版启动器，体验向 PCL 看齐。Go + [MyGo](https://github.com/egoist/mygo)
-v1.0.0-beta.15 原生 UI，Core（`core/...`）独立于界面框架。
+**[⬇ 下载最新版](https://github.com/SamuelChung2010/MineGo-Launcher/releases/latest)** · [怎么安装](#安装) · [使用前要知道](#使用前要知道) · [English](#english)
 
-**当前源码版本：v0.5.0**（说明见 [docs/releases/v0.5.0.md](docs/releases/v0.5.0.md)）。可下载的安装包（Windows x64、macOS Apple Silicon）以 [GitHub Releases](https://github.com/SamuelChung2010/MineGo-Launcher/releases) 上标为 Latest 的版本为准。早先的 v0.1.0-alpha.1 因离线账户无需验证正版，安装包已于 2026-12-16 撤下（见 [#91](https://github.com/SamuelChung2010/MineGo-Launcher/issues/91)）。
+![MineGo 界面演示：安装游戏版本，浏览 Mod 和地图](docs/images/minego-demo.gif)
 
-An independent, free and open-source launcher for Minecraft: Java Edition. English description of the Microsoft sign-in and ownership verification: [see below](#microsoft-sign-in-and-ownership-verification-english).
+*v0.5.0 界面演示。账户、安装进度和部分加载器状态是示例，请以软件里显示的为准。*
 
-## 账户与正版验证
+## 能做什么
 
-MineGo 使用自己的微软应用 ID，已获得 Minecraft API 授权。进入游戏前需要用拥有 Minecraft: Java Edition 的微软账户登录。
+- **一键装游戏**：正式版和快照都能装，需要的 Java 会自动准备好。
+- **多种模组加载器可选**：Fabric、Quilt、Forge、NeoForge，还有给老版本用的 Legacy Fabric（1.6.1 到 1.13.2 的部分版本）和 Cleanroom（1.12.2）。每个游戏版本能装哪些，安装页会列出来。
+- **直接搜索和下载资源**：Mod、整合包、光影、资源包和数据包来自 Modrinth 和 CurseForge，地图来自 CurseForge。很多简介有中文翻译。
+- **装模组更省心**：可以顺便装好它依赖的其他模组；地图下载后会自动放进存档。
+- **整合包一键安装**：在线搜索，或者导入电脑里的整合包文件（Modrinth 或 CurseForge 格式）。
+- **下载更稳**：下载游戏时默认使用国内镜像，连不上会自动换回官方源；中途断了可以接着下载，文件会自动检查有没有损坏。
+- **管理很方便**：卸载版本、开关或删除模组、更换皮肤和披风，都不用自己翻文件夹。
+- **界面清爽**：有浅色和深色两种外观，也可以跟随系统。
+- **自动更新**：Windows 和 Mac 上有新版本时，在“更多”页点一下就能更新。
 
-1. 在首页选择“正版”并点击“微软登录”。MineGo 使用微软官方 OAuth 设备代码流程。请只在微软官方页面输入设备代码并登录。MineGo 不会看到或保存你的密码。
-2. 授权后，MineGo 依次通过 Xbox Live 和 XSTS 认证，向 Minecraft 服务换取访问令牌，再检查账户是否拥有 Minecraft: Java Edition 并读取游戏档案。两项都通过后才标记为已验证。
-3. 微软刷新令牌和 Minecraft 访问令牌只保存在本机系统凭据库中。使用微软账户启动时，MineGo 会在令牌即将过期时自动续期并重新验证。
+部分功能从 v0.5.0 开始提供（地图下载、Legacy Fabric、Cleanroom、Linux 版），下载时请看发布页写的版本号。
 
-每个离线玩家名都需要绑定到一个已验证的微软账户。首次使用或升级后，请登录拥有游戏的微软账户，打开「离线」，输入或选择玩家名，确认所属账户后点击「绑定」。只有一个已验证账户时会自动选中它。旧版保存的名字在绑定前不能启动。命令行 `--name` 只能选择已经绑定的名字。要解除绑定，请先登录原所属微软账户，在「离线」中选择玩家名并点击「移除」，随后即可重新绑定。
+## 安装
 
-离线身份验证只检查本机凭据，不联网刷新令牌。移除所属账户，或本机确认验证失效（续期时确认账户不再拥有游戏或刷新令牌已被撤销）后，该玩家名会锁定，重新登录原账户才能恢复。其他已验证账户无法解锁或接管它。离线账户无法加入要求正版验证的服务器或 Realms。
+所有安装包都在[发布页](https://github.com/SamuelChung2010/MineGo-Launcher/releases/latest)，请只从那里下载。
 
-**皮肤与披风**。在「正版」选择「皮肤」，可上传经典或纤细模型的 PNG（64×64 或 64×32，最大 1 MiB）、恢复默认皮肤、选择或隐藏已拥有的披风。更改只通过 Minecraft Services 官方接口提交。头像只从 `https://textures.minecraft.net/` 加载，读取失败时显示默认头像。离线玩家名始终显示默认头像。
+| 你的电脑 | 下载哪个文件 | 怎么装 |
+|---|---|---|
+| **Windows 10/11**（64 位） | `minego-launcher-setup-…-amd64.exe` | 双击运行，不需要管理员权限 |
+| **Mac**（Apple 芯片，macOS 13 或更高，实验性） | `minego-launcher-…-arm64.dmg` | 打开后把 MineGo Launcher 拖进“应用程序” |
+| **Linux**（64 位，实验性，v0.5.0 起） | `minego-launcher-…-x86_64.AppImage` | 看 [Linux 安装说明](docs/releases/linux-x64.md)。打不开 AppImage 时可以改用 tar.gz；有新版本时要自己下载 |
 
-MineGo 不支持 authlib-injector 或其他第三方认证服务，不提供或启用第三方披风，也不分发游戏文件。
+**第一次打开时，系统可能会拦一下。** Windows 版还没有代码签名，Mac 版还没有经过 Apple 公证。继续之前，请先确认文件是从上面的发布页下载的，并按[对应版本的说明](docs/releases/)核对一下，一致再打开：
 
-## Microsoft sign-in and ownership verification (English)
+- **Windows** 提示“未知发布者”：点“更多信息”，再点“仍要运行”。
+- **Mac** 提示无法打开：先关掉提示，再到“系统设置 → 隐私与安全性”，点“仍要打开”。
+
+如果核对结果不一致，或者系统说文件“已损坏”、含有恶意软件，请不要打开，删掉它并[告诉我们](https://github.com/SamuelChung2010/MineGo-Launcher/issues)。
+
+更详细的安装、核对和卸载步骤，请看你下载的那个版本的说明：[v0.5.0](docs/releases/v0.5.0.md)、[v0.4.0](docs/releases/v0.4.0.md)。
+
+目前没有 Intel 芯片 Mac 和 ARM 版 Windows、Linux 的安装包。
+
+## 使用前要知道
+
+- **需要正版账户。** 请用买过 Minecraft Java 版的微软账户登录，验证通过后才能进入游戏。
+- **离线玩也要先验证一次。** 离线玩家名要绑定到一个验证过的微软账户，而且不能进入需要正版验证的服务器和 Realms。
+- **MineGo 看不到你的密码。** 登录在微软官方网页上完成，登录凭据只保存在你电脑的系统凭据库里。
+- **删除版本前先备份存档。** 存档和模组可能就放在这个版本的文件夹里，会跟着一起删掉。
+- **有些 Mod、整合包和地图要自己去网站下载。** 这是因为作者不允许在其他软件里下载。
+- **还在用 v0.3.0 或更早的版本？** 需要手动安装一次新版，之后就能自动更新，账户和设置会保留。
+
+遇到问题，可以先看[各版本的说明和已知问题](docs/releases/)，或者到 [Issues](https://github.com/SamuelChung2010/MineGo-Launcher/issues) 告诉我们。
+
+## 登录与正版验证
+
+1. 在“启动”页选“正版”，点“微软登录”。
+2. 在打开的微软官方页面输入 MineGo 显示的代码，然后登录。请只在微软官方页面输入代码。
+3. MineGo 会检查账户有没有 Minecraft Java 版，通过后就能启动游戏。以后会自动续期，一般不用重新登录。
+
+**离线玩**：先登录微软账户，再打开“离线”，输入玩家名，选择所属账户，点“绑定”。离线时，MineGo 只检查电脑上保存的验证结果。如果你移除了这个微软账户，或者之后联网验证时发现它已失效，绑定的玩家名会锁住，重新登录原来的账户就能恢复。想换绑到别的账户，要先登录原账户，再在“离线”里点“移除”。
+
+**皮肤和披风**：在“正版”里选“皮肤”，可以上传皮肤（64×64 或 64×32 的 PNG，最大 1 MiB）、恢复默认皮肤，或者切换你已经拥有的披风。
+
+MineGo 使用自己的微软应用 ID，已获得 Minecraft API 授权。它不支持 authlib-injector 等第三方登录，也不提供第三方披风。游戏文件由你的电脑直接从 Mojang 或 BMCLAPI 镜像下载，MineGo 不分发游戏文件。
+
+## English
+
+MineGo Launcher is a free, open-source and lightweight launcher for Minecraft: Java Edition on Windows, macOS (Apple silicon, experimental) and Linux (x64, experimental, from v0.5.0). It installs the game, mod loaders, mods, modpacks, shaders and maps. The interface is in Chinese. A Microsoft account that owns Minecraft: Java Edition is required. Download it from [GitHub Releases](https://github.com/SamuelChung2010/MineGo-Launcher/releases/latest).
+
+### Microsoft sign-in and ownership verification (English)
 
 MineGo Launcher is an independent, free and open-source (MIT) launcher for Minecraft: Java Edition. It is not an official Minecraft product and is not approved by or associated with Mojang or Microsoft. This section describes how the launcher authenticates players, for reviewers and users who do not read Chinese. The implementation is in [`core/account/microsoft.go`](core/account/microsoft.go), [`core/account/manager.go`](core/account/manager.go) and [`core/account/offline.go`](core/account/offline.go).
 
-**Status:** MineGo's application ID is approved for the Minecraft Services API. The flow below has shipped since v0.2.0-beta.1. The source tree is at v0.5.0 ([release notes](docs/releases/v0.5.0.md)); downloadable installers are the Latest release on [GitHub Releases](https://github.com/SamuelChung2010/MineGo-Launcher/releases).
+**Status:** MineGo's application ID is approved for the Minecraft Services API. The flow below has shipped since v0.2.0-beta.1. Downloadable installers are the Latest release on [GitHub Releases](https://github.com/SamuelChung2010/MineGo-Launcher/releases).
 
 **Application identity.** MineGo uses its own Azure application (public client ID `92b5e2aa-887e-480f-9f4c-d519d1f518ae`, defined in [`internal/version/version.go`](internal/version/version.go)). It does not use borrowed application IDs, authlib-injector, or any third-party authentication service.
 
@@ -47,60 +94,16 @@ MineGo Launcher is an independent, free and open-source (MIT) launcher for Minec
 
 **Not included.** No third-party or custom capes, no cape or skin services other than the player's official profile, and no distribution of Minecraft game files. Game files are downloaded from Mojang's servers (or the BMCLAPI mirror of them) on the user's machine.
 
-## 已有功能
+## 开发者
 
-- **原版**：浏览正式版与快照，安装游戏并在通过正版验证后启动；按版本需求自动发现或下载合适的 Java（Mojang 官方运行时），也可在设置中手动指定。
-- **加载器**：安装 Fabric、Quilt、Forge、NeoForge、Legacy Fabric（支持 1.6.1 至 1.13.2 中的部分版本）和 Cleanroom 0.7.0+（仅 1.12.2）。
-- **社区资源**：搜索并下载 Mod、整合包、数据包、资源包、光影，来源为 Modrinth 与 CurseForge。还可搜索 CurseForge 地图，下载后自动装入所选游戏版本的存档目录，同名存档会保留。搜索等 API 请求经 [MCIM](https://mod.mcimirror.top) 镜像（CurseForge API 只走 MCIM，Modrinth 可回退官方 API）；
-  文件先从官方 CDN 下载，`cdn.modrinth.com` 与 `edge.forgecdn.net` 失败时再试 MCIM，其他 CDN 只直连；
-  可按分类、游戏版本、加载器筛选，下载到实例时可一并下载必需的依赖；Mod 简介可显示 MCIM 提供的中文译文。
-- **整合包**：Modrinth（.mrpack）与 CurseForge 整合包安装为新实例，也可从本地文件导入。
-- **版本与内容管理**：卸载游戏版本和整合包实例；管理实例中的模组、光影、资源包和数据包（启用/禁用、删除、打开文件夹）。
-- **下载**：按元数据提供的大小与哈希校验后才落盘，支持断点续传、游戏版本安装取消后续装、源卡住时换源或报错，走系统代理或手动设置的代理。
-  游戏本体、依赖库、资源文件与 Mojang Java 运行时默认优先通过 [BMCLAPI](https://bmclapidoc.bangbang93.com)（bangbang93）下载，失败时自动回退至 Mojang 官方服务器。
-- **界面**：自绘标题栏与像素字标题、页面切换动效；启动、版本、下载、任务、设置页；任务页显示总进度、速度、剩余文件与分步骤清单，下载结束弹出提示；外观可选跟随系统、浅色、深色。
-- **自动更新**（v0.4.0 起）：启动时自动检查 GitHub 上的最新正式版，Windows/macOS 在“更多”页安装；更新包通过签名校验才会安装，更新后第一次启动时，如果新版本在显示任何窗口前就异常退出，下次打开会自动换回旧版。Linux 首批安装包仅提示下载。
-- **命令行**：`minego-cli` 可列出版本与 Java、安装原版、启动实例，用于测试与排错。
+MineGo 用 Go 和 [MyGo](https://github.com/egoist/mygo) 原生界面编写，启动核心（`core/`）不依赖界面框架。想从源码运行，装好 Go 和 git 后执行 `go tool mygo dev`，详细步骤见 [docs/BUILDING.md](docs/BUILDING.md)。
 
-**尚未提供**：代码签名与 Apple 公证、Intel Mac、Linux ARM64 的安装包。Linux x64 打包已接入，实际是否有包以 Release 附件为准。
-
-## 安装
-
-从 [GitHub Releases](https://github.com/SamuelChung2010/MineGo-Launcher/releases) 下载安装包（想校验的话，附件旁显示了 SHA-256）：
-
-- **Windows x64**：`minego-launcher-setup-<版本>-amd64.exe`，每用户安装，无需管理员权限。安装包未代码签名，SmartScreen 可能提示“未知发布者”。
-- **macOS Apple Silicon（实验性）**：`minego-launcher-<版本>-arm64.dmg`，需要 macOS 13 或更高版本。未经 Apple 公证，首次打开要在“系统设置 → 隐私与安全性”点“仍要打开”。
-
-- **Linux x64（实验性，发布页有对应附件时）**：需 GTK 4.14+（例如 Ubuntu 24.04、Debian 13），运行 AppImage 需可用的 FUSE；登录需要 libsecret、D-Bus 会话和 Secret Service 密钥环。下载 AppImage 或 tar.gz 与同版本 `install.sh`，按 [Linux 安装说明](docs/releases/linux-x64.md) 校验后运行。无需 WebKitGTK。Linux 暂不支持应用内安装更新。
-
-v0.3.0 及更早的版本没有自动更新，Windows/macOS 用户需要手动安装一次新版本；账户与设置会保留，之后就能自动更新。
-
-安装、校验和卸载的详细步骤见 [docs/releases/v0.5.0.md](docs/releases/v0.5.0.md)。
-
-## 打包
-
-- 在 GitHub Actions 的 `main` 分支上手动运行 `Release (Alpha Packaging)` 工作流（`.github/workflows/release.yml`），会同时打包 Windows x64、macOS Apple Silicon 和 Linux x64，产物、许可证与 SHA256 在工作流的 artifact 中。更新签名私钥只在工作流的 `release` 环境里。
-- 除安装包外，各平台都会多出 `*.tar.gz`、`update-*.json` 和可能的 `*.delta`。这些文件要和安装包一起上传到同一个 Release，否则已安装的版本检查不到更新（见 [ADR 0013](docs/decisions/0013-auto-update-mygo-updater.md)）。
-- Linux 另需上传同次构建的 `install.sh`，供下载 tar.gz 的用户本地安装；AppImage 与 tar.gz 都是单独的签名产物，不能重新打包。Release 只上传安装包、Linux 安装脚本和上面的更新文件；许可证已在安装包内，SHA-256 由 GitHub 显示在附件旁，都不再单独上传。
-- Release 正文写给普通用户，保持简短，以 [v0.4.0](https://github.com/SamuelChung2010/MineGo-Launcher/releases/tag/v0.4.0) 为样板：最上面是各平台的下载链接，然后是几条主要变化、安装提示、指向 `docs/releases/` 完整说明的链接和非官方声明。
-
-## 构建与运行
-
-需要 Go 1.27.4（`go.mod` 的 `toolchain` 会自动获取）与 git。
-
-```powershell
-go build ./...                       # 编译全部包
-go test ./...                        # 单元测试（-race 需要 cgo 与 gcc）
-go tool mygo dev                     # 运行桌面应用（./cmd/minego；MyGo CLI 由 go.mod 的 tool 指令锁定版本）
-go run ./cmd/minego-cli versions     # 命令行工具：versions、java、install、launch
-go run ./tools/devflow doctor        # 检查开发环境
-```
-
-## 文档
+### 文档
 
 | 文件 | 内容 |
 |---|---|
 | [AGENTS.md](AGENTS.md) | 开发规范（所有 Agent 与开发者必须遵守） |
+| [docs/BUILDING.md](docs/BUILDING.md) | 怎样从源码构建、运行和打包 |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 架构、模块边界、线程模型 |
 | [docs/WORKFLOW.md](docs/WORKFLOW.md) | 任务、分支、工作树、审查与合并的操作手册 |
 | [docs/TESTING.md](docs/TESTING.md) | 验证级别 L0–L3 与 CI |
@@ -108,12 +111,12 @@ go run ./tools/devflow doctor        # 检查开发环境
 | [docs/decisions/](docs/decisions/) | 架构决定记录（ADR） |
 | [research/](research/) | 启动器库源码审计的归档（只读证据） |
 
+## 致谢
+
+- [BMCLAPI](https://bmclapidoc.bangbang93.com)（bangbang93）：游戏文件的国内镜像。
+- [MCIM](https://mod.mcimirror.top)：Modrinth 和 CurseForge 的国内镜像，以及简介的中文翻译。
+
 ## 许可证
 
 MineGo 自有代码以 [MIT 许可证](LICENSE) 发布。少量文件改编自 BSD-2-Clause 的第三方代码，文件头写明来源；
 第三方代码与依赖的许可证见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。二进制发行包须同时附带这两个文件。
-
-## 声明
-
-MineGo Launcher 不是 Minecraft 官方产品，未经 Mojang 或 Microsoft 批准，也与其无关。
-NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.
