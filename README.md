@@ -75,7 +75,7 @@ MineGo Launcher is an independent, free and open-source (MIT) launcher for Minec
 
 v0.3.0 及更早的版本没有自动更新，Windows/macOS 用户需要手动安装一次新版本；账户与设置会保留，之后就能自动更新。
 
-详细的校验、放行与卸载步骤见 [docs/releases/v0.5.0.md](docs/releases/v0.5.0.md)。
+安装、校验和卸载的详细步骤见 [docs/releases/v0.5.0.md](docs/releases/v0.5.0.md)。
 
 ## 打包
 
