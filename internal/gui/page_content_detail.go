@@ -811,6 +811,9 @@ func (m *Model) contentDetailPage(t content.ProjectType, p content.Project) {
 					return fmt.Sprintf("Minecraft %s · %s", gv, ldr.Name())
 				}).Style(captionStyle)
 
+				if t == content.Map {
+					ui.Text("地图将作为新存档出现在「单人游戏」中。所需的模组和资源包需另行安装。").Style(captionStyle)
+				}
 				if t == content.Mod {
 					ui.Checkbox(st.withDependencies, "同时安装必需依赖").Label("同时安装必需依赖")
 				}
@@ -1043,7 +1046,7 @@ func (m *Model) contentDetailPage(t content.ProjectType, p content.Project) {
 
 	// Bottom MCIM attribution.
 	ui.Row().Style(installAttributionStyle).Children(func() {
-		ui.Text(communitySourceAttribution).Style(captionStyle)
+		ui.Text(contentAttribution(t)).Style(captionStyle)
 	})
 }
 

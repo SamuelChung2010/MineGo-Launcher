@@ -232,6 +232,9 @@ func generatedProject(t content.ProjectType, ti, i int) *fakeProject {
 			Created:      daysAgo(400 + i%900),
 		},
 	}
+	if t == content.Map && i == 2 {
+		p.noURL = true
+	}
 	if i%7 != 6 {
 		p.IconURL = iconURL(src, id)
 	}

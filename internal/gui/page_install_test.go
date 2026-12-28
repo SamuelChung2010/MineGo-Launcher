@@ -109,13 +109,13 @@ func TestDownloadLeftNavigationAndCommunityPlaceholders(t *testing.T) {
 	if err := tt.Click("下载"); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"游戏", "原版游戏", "社区资源", "Mod", "整合包", "数据包", "资源包", "光影包", "BMCLAPI"} {
+	for _, want := range []string{"游戏", "原版游戏", "社区资源", "Mod", "整合包", "数据包", "资源包", "光影包", "地图", "BMCLAPI"} {
 		if !tt.HasText(want) {
 			t.Errorf("download page missing %q: %q", want, tt.Texts())
 		}
 	}
 
-	for _, tab := range []string{"Mod", "整合包", "数据包", "资源包", "光影包"} {
+	for _, tab := range []string{"Mod", "整合包", "数据包", "资源包", "光影包", "地图"} {
 		if err := tt.Click(tab); err != nil {
 			t.Fatalf("click community tab %q: %v", tab, err)
 		}
