@@ -154,11 +154,33 @@ func (s *service) prepare(h task.Handle, root, id, path string) (preparedGame, e
 	if err != nil {
 		return preparedGame{}, err
 	}
-	game.runtime, err = s.ensureJava(h, runtimeRequirement(game.version, s.platform), path)
+	game.runtime, err = s.gameJava(h, game.version, path)
 	if err != nil {
 		return preparedGame{}, fmt.Errorf("core: Java for %q: %w", id, err)
 	}
 	return game, ctx.Err()
+}
+
+// Manual Java selection normally overrides the manifest. Cleanroom requires
+// at least the declared major and the architecture of its native libraries.
+func (s *service) gameJava(h task.Handle, v *meta.ClientJSON, path string) (java.Runtime, error) {
+	req := runtimeRequirement(v, s.platform)
+	if path != "" && v.MainClass == "top.outlands.foundation.boot.Foundation" && v.InheritsFrom == "1.12.2" {
+		return s.manualCleanroomJava(h, req, path)
+	}
+	return s.ensureJava(h, req, path)
+}
+
+func (s *service) manualCleanroomJava(h task.Handle, req java.Requirement, path string) (java.Runtime, error) {
+	const advice = "请在设置中把 Java 改为自动选择，或指定符合要求的 Java。"
+	rt, err := s.ensureJava(h, req, path)
+	if err != nil {
+		return java.Runtime{}, fmt.Errorf("%w。%s", err, advice)
+	}
+	if rt.Major < req.Major || rt.Arch != req.Platform.Arch {
+		return java.Runtime{}, fmt.Errorf("Cleanroom 需要 %s Java %d 或更高版本，指定的是 %s Java %d。%s", req.Platform.Arch, req.Major, rt.Arch, rt.Major, advice)
+	}
+	return rt, nil
 }
 
 func (s *service) installBase(h task.Handle, root, id string, layer *install.Layer) (preparedGame, error) {
@@ -232,6 +254,13 @@ func (s *service) installVersion(h task.Handle, cfg settings.Settings, game stri
 	if provider == nil {
 		return fmt.Errorf("core: unavailable loader %q", loader)
 	}
+	// Reject incompatible overrides before downloading the game. The
+	// installed profile can require a higher major, so gameJava checks again.
+	if loader == modloader.Cleanroom && cfg.JavaPath != "" {
+		if _, err := s.manualCleanroomJava(h, java.RequirementFor(25, "", s.platform), cfg.JavaPath); err != nil {
+			return err
+		}
+	}
 	req := struct {
 		GameVersion, LoaderVersion string
 		Loader                     modloader.Kind
@@ -259,6 +288,14 @@ func (s *service) installVersion(h task.Handle, cfg settings.Settings, game stri
 			return nil, fmt.Errorf("core: loader returned wrong version for %q", id)
 		}
 		plan := &install.LayerPlan{VersionJSON: result.VersionJSON, Files: result.Files}
+		if loader == modloader.Cleanroom {
+			var child meta.ClientJSON
+			if err := json.Unmarshal(result.VersionJSON, &child); err != nil {
+				return nil, fmt.Errorf("core: decode Cleanroom profile: %w", err)
+			}
+			target := runtimeRequirement(&child, s.platform).Platform
+			plan.Platform = &target
+		}
 		if len(result.Processors) > 0 {
 			plan.Generated = make(map[string]string)
 			for _, step := range result.Processors {
@@ -277,7 +314,12 @@ func (s *service) installVersion(h task.Handle, cfg settings.Settings, game stri
 		}
 		return plan, nil
 	}
-	_, err = s.installBase(h, cfg.GameRoot, req.GameVersion, layer)
+	installed, err := s.installBase(h, cfg.GameRoot, req.GameVersion, layer)
+	if err == nil && loader == modloader.Cleanroom {
+		// The layer has no processors. Prepare Java after releasing the root
+		// lock, before creating the instance. A retry reuses verified files.
+		_, err = s.gameJava(h, installed.version, cfg.JavaPath)
+	}
 	return err
 }
 

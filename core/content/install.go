@@ -325,6 +325,9 @@ func compatibleDependencyFile(typ ProjectType, f File, loader modloader.Kind) bo
 		}
 		return true
 	case Mod:
+		if loader == modloader.Cleanroom {
+			loader = modloader.Forge
+		}
 		if loader == modloader.Vanilla {
 			return false
 		}

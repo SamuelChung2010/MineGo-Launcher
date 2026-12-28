@@ -140,6 +140,9 @@ func trimBases(bases []string) []string {
 // another answers, the result names the failed one in Failed; when every
 // searched source fails, Search returns the error.
 func (s *Service) Search(ctx context.Context, q Query) (*SearchResult, error) {
+	if q.Type == Mod && q.Loader == modloader.Cleanroom {
+		q.GameVersion, q.Loader = "1.12.2", modloader.Forge
+	}
 	if _, ok := categoryTables[q.Type]; !ok {
 		return nil, fmt.Errorf("content: unknown project type %q", q.Type)
 	}
@@ -268,6 +271,9 @@ func (s *Service) Files(ctx context.Context, source Source, t ProjectType, proje
 }
 
 func (s *Service) projectFiles(ctx context.Context, source Source, t ProjectType, projectID, gameVersion string, loader modloader.Kind, maxPages int) ([]File, error) {
+	if t == Mod && loader == modloader.Cleanroom {
+		gameVersion, loader = "1.12.2", modloader.Forge
+	}
 	if projectID == "" {
 		return nil, errors.New("content: no project ID")
 	}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/SamuelChung2010/MineGo/core/download"
 	"github.com/SamuelChung2010/MineGo/core/meta"
+	"github.com/SamuelChung2010/MineGo/core/platform"
 	"github.com/SamuelChung2010/MineGo/core/task"
 )
 
@@ -83,4 +84,30 @@ func TestLayerFailureResumeAndRepair(t *testing.T) {
 	}
 	assertFile(t, f.local("libraries/"+rel), body)
 	assertFile(t, filepath.Join(dir, id+".json"), raw)
+}
+
+func TestLayerPlatform(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		target *platform.Platform
+	}{
+		{"default", nil}, {"override", &platform.Platform{OS: platform.MacOS, Arch: platform.ARM64}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, true, nil)
+			f.req.Layer = &Layer{VersionID: "child", Prepare: func(context.Context, *meta.ClientJSON) (*LayerPlan, error) {
+				return &LayerPlan{Platform: tc.target, VersionJSON: []byte(`{"id":"child","inheritsFrom":"1.12.2"}`)}, nil
+			}}
+			if err := f.install(t); err != nil {
+				t.Fatal(err)
+			}
+			assertFile(t, f.local("versions/1.12.2/natives/lwjgl.dll"), []byte("lwjgl.dll"))
+			path := f.local("versions/child/natives/lwjgl.dll")
+			if tc.target == nil {
+				assertFile(t, path, []byte("lwjgl.dll"))
+			} else {
+				assertAbsent(t, path)
+			}
+		})
+	}
 }

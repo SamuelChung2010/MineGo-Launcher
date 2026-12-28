@@ -330,6 +330,9 @@ func (m *Model) buildContentQuery(t content.ProjectType, st *contentPageState) c
 	}
 	if t == content.Mod {
 		q.Loader = st.queryLoader.Peek()
+		if q.Loader == modloader.Cleanroom {
+			q.GameVersion, q.Loader = "1.12.2", modloader.Forge
+		}
 	}
 	return q
 }
@@ -341,6 +344,9 @@ func (m *Model) searchContent(t content.ProjectType) {
 	}
 	if !st.categoriesLoaded {
 		m.fetchContentCategories(t)
+	}
+	if t == content.Mod && st.queryLoader.Peek() == modloader.Cleanroom {
+		st.queryGameVersion.Set("1.12.2")
 	}
 	seq, reqCtx, cancel := st.beginSearch(m.baseContext())
 	q := m.buildContentQuery(t, st)
@@ -862,6 +868,9 @@ func (m *Model) contentListPage(t content.ProjectType) {
 							k := st.queryLoader.Get()
 							if k == modloader.Vanilla {
 								return "全部"
+							}
+							if k == modloader.Cleanroom {
+								return "Cleanroom (1.12.2)"
 							}
 							return k.Name()
 						}).Style(s.SingleLine(true))

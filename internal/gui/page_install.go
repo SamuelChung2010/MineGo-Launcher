@@ -215,6 +215,9 @@ func (m *Model) installPage(gameVersion string) {
 
 	// One expandable card per supported mod loader.
 	for _, k := range modloader.Kinds() {
+		if k == modloader.Cleanroom && gameVersion != "1.12.2" {
+			continue
+		}
 		m.installLoaderCard(gameVersion, k)
 	}
 

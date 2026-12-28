@@ -136,6 +136,12 @@ func resolveRaw(ctx context.Context, id string, chain []string, load RawLoader) 
 	}
 
 	parentID, _ := raw["inheritsFrom"].(string)
+	standalone, marked := raw["minegoStandalone"]
+	if marked {
+		if _, ok := standalone.(bool); !ok || standalone == true && parentID == "" {
+			return nil, fmt.Errorf("meta: invalid standalone profile for %q", id)
+		}
+	}
 	if parentID == "" {
 		return raw, nil
 	}
@@ -148,7 +154,41 @@ func resolveRaw(ctx context.Context, id string, chain []string, load RawLoader) 
 	if err != nil {
 		return nil, err
 	}
+	if standalone == true {
+		return standaloneProfile(parentRaw, raw)
+	}
 	return MergeRaw(parentRaw, raw), nil
+}
+
+// A standalone runtime shares the verified client and assets, but owns its
+// entire classpath, arguments, Java requirement and optional logging config.
+func standaloneProfile(parent, child map[string]any) (map[string]any, error) {
+	out := cloneMap(child)
+	downloads, _ := out["downloads"].(map[string]any)
+	if downloads == nil {
+		downloads = make(map[string]any)
+		out["downloads"] = downloads
+	}
+	base, _ := parent["downloads"].(map[string]any)
+	downloads["client"] = cloneValue(base["client"])
+	out["assetIndex"] = cloneValue(parent["assetIndex"])
+	out["assets"] = parent["assets"]
+
+	v, err := decodeClientJSON(out)
+	if err != nil {
+		return nil, err
+	}
+	client := v.Downloads["client"]
+	if v.Jar != v.InheritsFrom || client.URL == "" || client.SHA1 == "" || client.Size <= 0 ||
+		v.Assets == "" || v.AssetIndex == nil || v.AssetIndex.ID == "" || v.AssetIndex.URL == "" ||
+		v.AssetIndex.SHA1 == "" || v.AssetIndex.Size <= 0 {
+		return nil, fmt.Errorf("meta: missing shared client or assets for %q", v.ID)
+	}
+	if v.ID == "" || v.MainClass == "" || len(v.Libraries) == 0 || v.JavaVersion == nil ||
+		v.JavaVersion.MajorVersion <= 0 || v.MinecraftArguments == "" && v.Arguments == nil {
+		return nil, fmt.Errorf("meta: incomplete standalone runtime for %q", v.ID)
+	}
+	return out, nil
 }
 
 func decodeClientJSON(raw map[string]any) (*ClientJSON, error) {

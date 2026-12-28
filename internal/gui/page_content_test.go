@@ -233,6 +233,9 @@ func TestContentHelpersPure(t *testing.T) {
 		{"1.21.4", "1.21.4", modloader.Vanilla},
 		{"1.21.4-fabric-0.16.10", "1.21.4", modloader.Fabric},
 		{"1.20.1-forge-47.3.0", "1.20.1", modloader.Forge},
+		{"1.12.2-cleanroom-0.7.21-alpha", "1.12.2", modloader.Cleanroom},
+		{"Cleanroom-0.7.21-alpha", "1.12.2", modloader.Cleanroom},
+		{"custom-Cleanroom-0.7.21-alpha", "1.12.2", modloader.Cleanroom},
 		{"1.8.9-legacy-fabric-0.20.1", "1.8.9", modloader.LegacyFabric},
 		{"1.21.1-neoforge-21.1.77", "1.21.1", modloader.NeoForge},
 		{"1.20.1-quilt-0.27.0", "1.20.1", modloader.Quilt},
@@ -1243,4 +1246,56 @@ func TestCommunityPagesWiredToRealCoreWithSummaryTranslation(t *testing.T) {
 	})
 
 	assertCleanTester(t, tt)
+}
+
+func TestCleanroomSearchVersion(t *testing.T) {
+	for _, order := range []string{"loader first", "version first"} {
+		t.Run(order, func(t *testing.T) {
+			_, rec, m, tt := newContentTestHarness(t, fakecore.Options{})
+			press := func(label string) {
+				t.Helper()
+				if err := tt.Click(label); err != nil {
+					t.Fatal(err)
+				}
+			}
+			press("下载")
+			press("Mod")
+			waitUntil(t, tt, "initial mod search", func() bool { return tt.HasText("Sodium") })
+			selectLoader := func() {
+				press("加载器")
+				press("Cleanroom")
+			}
+			if order == "loader first" {
+				selectLoader()
+			}
+			clearAndType(t, tt, "筛选游戏版本", "1.21.1")
+			if order == "version first" {
+				selectLoader()
+			}
+			before := len(rec.Queries())
+			press("搜索")
+			waitUntil(t, tt, "Cleanroom search", func() bool { return len(rec.Queries()) > before })
+			q := rec.Queries()[before]
+			st := m.contentState(content.Mod)
+			if got := st.queryGameVersion.Peek(); got != "1.12.2" || got != q.GameVersion || q.Loader != modloader.Forge || st.queryLoader.Peek() != modloader.Cleanroom {
+				t.Fatalf("version field %q, loader %q, query %+v", got, st.queryLoader.Peek(), q)
+			}
+			assertCleanTester(t, tt)
+		})
+	}
+}
+
+func TestCleanroomModQuery(t *testing.T) {
+	m := NewModel(nil)
+	st := m.contentState(content.Mod)
+	st.queryLoader.Set(modloader.Cleanroom)
+	if q := m.buildContentQuery(content.Mod, st); q.GameVersion != "1.12.2" || q.Loader != modloader.Forge {
+		t.Fatalf("query: %+v", q)
+	}
+	for _, kind := range []modloader.Kind{modloader.Forge, modloader.Fabric, modloader.NeoForge} {
+		file := content.File{Loaders: []modloader.Kind{kind}, GameVersions: []string{"1.12.2"}}
+		if ok, _ := checkFileCompatibility(content.Mod, file, "1.12.2", modloader.Cleanroom); ok != (kind == modloader.Forge) {
+			t.Errorf("compatibility with %s", kind)
+		}
+	}
 }

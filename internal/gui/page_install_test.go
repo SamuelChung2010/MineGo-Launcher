@@ -455,3 +455,25 @@ func TestInstallLegacyFabric(t *testing.T) {
 	}
 	assertCleanTester(t, tt)
 }
+
+func TestInstallCleanroom(t *testing.T) {
+	_, rec, _, tt := newRecordingHarness(t, fakecore.Options{})
+	for _, label := range []string{"下载", "安装 1.21.4", "返回版本列表", "安装 1.12.2", "Cleanroom"} {
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		if label == "安装 1.21.4" && tt.HasText("Cleanroom") {
+			t.Fatal("Cleanroom shown outside 1.12.2")
+		}
+	}
+	waitUntil(t, tt, "Cleanroom ready", func() bool { return tt.HasText("0.7.21-alpha") })
+	for _, label := range []string{"Cleanroom 0.7.21-alpha", "开始安装"} {
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if reqs := rec.Requests(); len(reqs) != 1 || reqs[0].Loader != modloader.Cleanroom || reqs[0].LoaderVersion != "0.7.21-alpha" || reqs[0].GameVersion != "1.12.2" {
+		t.Fatalf("install requests: %+v", reqs)
+	}
+	assertCleanTester(t, tt)
+}
