@@ -99,6 +99,11 @@ func (s *service) Launch(id string) task.ID {
 		if err != nil {
 			return fmt.Errorf("core: prepare instance %q: %w", id, err)
 		}
+		if path != "" {
+			if err := checkManualJava(runtimeRequirement(game.version, s.platform), game.runtime); err != nil {
+				return fmt.Errorf("core: Java for %q: %w", id, err)
+			}
+		}
 		// Preparation can take minutes. Recheck removal and expiry right before launch.
 		player, err := s.accounts.Player(ctx, cfg.MicrosoftID, cfg.OfflineName)
 		if err != nil {
@@ -172,7 +177,7 @@ func (s *service) gameJava(h task.Handle, v *meta.ClientJSON, path string) (java
 }
 
 func (s *service) manualCleanroomJava(h task.Handle, req java.Requirement, path string) (java.Runtime, error) {
-	const advice = "请在设置中把 Java 改为自动选择，或指定符合要求的 Java。"
+	const advice = manualJavaAdvice
 	rt, err := s.ensureJava(h, req, path)
 	if err != nil {
 		return java.Runtime{}, fmt.Errorf("%w。%s", err, advice)

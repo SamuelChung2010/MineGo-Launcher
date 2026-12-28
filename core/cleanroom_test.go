@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -8,8 +9,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/SamuelChung2010/MineGo/core/account"
+	"github.com/SamuelChung2010/MineGo/core/java"
 	"github.com/SamuelChung2010/MineGo/core/launch"
 	"github.com/SamuelChung2010/MineGo/core/meta"
 	"github.com/SamuelChung2010/MineGo/core/modloader"
@@ -27,8 +30,14 @@ func TestIntegrationCleanroomInstallAndRepair(t *testing.T) {
 		{platform.Platform{OS: platform.Windows, Arch: platform.X86_64}, "natives-windows"},
 		{platform.Platform{OS: platform.Linux, Arch: platform.X86_64}, "natives-linux"},
 	}
-	for _, target := range targets {
-		t.Run(target.p.String(), func(t *testing.T) {
+	// Reuse the Linux installer fixture for an independent automatic Java retry.
+	for i, target := range append(slices.Clone(targets), targets[2]) {
+		automatic := i == len(targets)
+		name := target.p.String()
+		if automatic {
+			name = "automatic"
+		}
+		t.Run(name, func(t *testing.T) {
 			e := newE2E(t)
 			e.settings(t)
 			e.s.platform = target.p
@@ -94,6 +103,34 @@ func TestIntegrationCleanroomInstallAndRepair(t *testing.T) {
 
 			req := InstallRequest{GameVersion: base, Loader: modloader.Cleanroom, LoaderVersion: version}
 			install := func() error { return e.s.tasks.Wait(ctx, e.s.InstallGame(req)) }
+			if automatic {
+				cfg, err := e.s.Settings()
+				if err != nil {
+					t.Fatal(err)
+				}
+				cfg.JavaPath = ""
+				if err := e.s.SaveSettings(cfg); err != nil {
+					t.Fatal(err)
+				}
+				provider := &retryCleanroomJava{}
+				e.s.javas, err = java.NewManager(java.Config{Platform: target.p, ManagedDir: t.TempDir(), FS: emptyJavaFS{fstest.MapFS{}}, Getenv: func(string) string { return "" }, Providers: []java.Provider{provider}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := install(); err == nil || !strings.Contains(err.Error(), "fixture unavailable") {
+					t.Fatalf("automatic Java failure: %v", err)
+				}
+				if instances, err := e.s.Instances(ctx); err != nil || len(instances) != 0 {
+					t.Fatalf("after failure: %v %v", instances, err)
+				}
+				if err := install(); err != nil {
+					t.Fatal(err)
+				}
+				if instances, err := e.s.Instances(ctx); err != nil || len(instances) != 1 || instances[0].VersionID != id || provider.calls != 2 {
+					t.Fatalf("after retry (%d calls): %v %v", provider.calls, instances, err)
+				}
+				return
+			}
 			const advice = "请在设置中把 Java 改为自动选择，或指定符合要求的 Java。"
 			if err := install(); err == nil || !strings.Contains(err.Error(), "Java 25") || !strings.Contains(err.Error(), advice) {
 				t.Fatalf("low Java: %v", err)
@@ -235,4 +272,22 @@ func TestIntegrationCleanroomInstallAndRepair(t *testing.T) {
 			}
 		})
 	}
+}
+
+type emptyJavaFS struct{ fstest.MapFS }
+
+func (emptyJavaFS) EvalSymlinks(path string) (string, error) { return path, nil }
+
+type retryCleanroomJava struct{ calls int }
+
+func (*retryCleanroomJava) Name() string { return "fixture" }
+func (*retryCleanroomJava) Supports(_ context.Context, req java.Requirement) (bool, error) {
+	return req.Major == 25, nil
+}
+func (p *retryCleanroomJava) Install(_ context.Context, req java.Requirement, dir string, _ task.Handle) (java.Runtime, error) {
+	p.calls++
+	if p.calls == 1 {
+		return java.Runtime{}, fmt.Errorf("fixture unavailable")
+	}
+	return java.Runtime{Java: filepath.Join(dir, "bin", "java"), Major: req.Major, Arch: req.Platform.Arch}, nil
 }
