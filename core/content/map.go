@@ -12,10 +12,13 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"syscall"
+	"time"
 	"unicode/utf8"
 
 	"github.com/SamuelChung2010/MineGo/core/download"
 	"github.com/SamuelChung2010/MineGo/core/event"
+	"github.com/SamuelChung2010/MineGo/core/platform"
 	"github.com/SamuelChung2010/MineGo/core/task"
 )
 
@@ -146,8 +149,51 @@ func (s *Service) unpackMap(ctx context.Context, base, name string, files []*zip
 		return "", err
 	}
 
-	s.publishMu.Lock()
-	defer s.publishMu.Unlock()
+	return s.publishMap(ctx, saves, staged, name, platform.Current().OS, saves.Rename)
+}
+
+// Match fsutil.Rename's Windows backoff, but keep the rename rooted and
+// choose a free name under the lock on every attempt, including retries.
+func (s *Service) publishMap(ctx context.Context, saves *os.Root, staged, name string, host platform.OS, rename func(string, string) error) (string, error) {
+	const (
+		accessDenied     = syscall.Errno(5)  // ERROR_ACCESS_DENIED
+		sharingViolation = syscall.Errno(32) // ERROR_SHARING_VIOLATION
+	)
+	deadline := time.Now().Add(1500 * time.Millisecond)
+	wait := 2 * time.Millisecond
+	for {
+		s.publishMu.Lock()
+		dest, err := freeMapName(ctx, saves, name)
+		if err != nil {
+			s.publishMu.Unlock()
+			return "", err
+		}
+		err = rename(staged, dest)
+		s.publishMu.Unlock()
+		if err == nil {
+			return dest, nil
+		}
+		// Another process may have created a save since the last Lstat.
+		if _, statErr := saves.Lstat(dest); statErr == nil {
+			continue
+		}
+		if host != platform.Windows || !(errors.Is(err, accessDenied) || errors.Is(err, sharingViolation)) {
+			return "", err
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return "", err
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(min(wait, remaining)):
+			wait = min(wait*2, 50*time.Millisecond)
+		}
+	}
+}
+
+func freeMapName(ctx context.Context, saves *os.Root, name string) (string, error) {
 	for i := 1; ; i++ {
 		if err := ctx.Err(); err != nil {
 			return "", err
@@ -164,14 +210,6 @@ func (s *Service) unpackMap(ctx context.Context, base, name string, files []*zip
 		if _, err := saves.Lstat(dest); err == nil {
 			continue
 		} else if !errors.Is(err, fs.ErrNotExist) {
-			return "", err
-		}
-		if err := saves.Rename(staged, dest); err != nil {
-			// A save created concurrently by another process is nonempty
-			// and cannot be replaced by a directory rename.
-			if _, statErr := saves.Lstat(dest); statErr == nil {
-				continue
-			}
 			return "", err
 		}
 		return dest, nil

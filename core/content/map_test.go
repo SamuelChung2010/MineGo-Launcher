@@ -10,7 +10,12 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/SamuelChung2010/MineGo/core/platform"
 )
 
 type mapEntry struct {
@@ -125,6 +130,121 @@ func TestMapConcurrentCollision(t *testing.T) {
 		if mustRead(t, filepath.Join(dir, "saves", name, "level.dat")) != "new" {
 			t.Error(name)
 		}
+	}
+}
+
+func TestPublishMapRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		host     platform.OS
+		code     syscall.Errno
+		wantWait time.Duration
+	}{
+		{"access denied", platform.Windows, 5, 2 * time.Millisecond},
+		{"sharing violation", platform.Windows, 32, 2 * time.Millisecond},
+		{"other Windows error", platform.Windows, 3, 0},
+		{"Unix IO error", platform.Linux, 5, 0},
+		{"Unix broken pipe", platform.MacOS, 32, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				saves := stagedMap(t)
+				calls := 0
+				rename := func(src, dst string) error {
+					calls++
+					if calls == 1 {
+						return &os.LinkError{Op: "rename", Old: src, New: dst, Err: tc.code}
+					}
+					return saves.Rename(src, dst)
+				}
+				start := time.Now()
+				dest, err := new(Service).publishMap(t.Context(), saves, "staged", "Peak", tc.host, rename)
+				if elapsed := time.Since(start); elapsed != tc.wantWait {
+					t.Fatalf("waited %v, want %v", elapsed, tc.wantWait)
+				}
+				if tc.wantWait == 0 {
+					if !errors.Is(err, tc.code) || calls != 1 || dest != "" {
+						t.Fatalf("unexpected retry: %q, %v, %d calls", dest, err, calls)
+					}
+					return
+				}
+				if err != nil || calls != 2 || dest != "Peak" {
+					t.Fatalf("retry: %q, %v, %d calls", dest, err, calls)
+				}
+				if mustRead(t, filepath.Join(saves.Name(), dest, "level.dat")) != "new" {
+					t.Fatal("wrong save contents")
+				}
+			})
+		})
+	}
+}
+
+func stagedMap(t *testing.T) *os.Root {
+	t.Helper()
+	dir := t.TempDir()
+	localWrite(t, filepath.Join(dir, "staged", "level.dat"), "new")
+	saves, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { saves.Close() })
+	return saves
+}
+
+func TestPublishMapRetryCollision(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		saves := stagedMap(t)
+		var attempts []string
+		rename := func(src, dst string) error {
+			attempts = append(attempts, dst)
+			if len(attempts) == 1 {
+				return syscall.Errno(32)
+			}
+			return saves.Rename(src, dst)
+		}
+		// Simulate another installer winning the name during the first 2 ms wait.
+		time.AfterFunc(time.Millisecond, func() {
+			if err := saves.Mkdir("Peak", 0755); err != nil {
+				t.Error(err)
+				return
+			}
+			if err := saves.WriteFile("Peak/level.dat", []byte("other"), 0644); err != nil {
+				t.Error(err)
+			}
+		})
+		dest, err := new(Service).publishMap(t.Context(), saves, "staged", "Peak", platform.Windows, rename)
+		if err != nil || dest != "Peak (2)" || !slices.Equal(attempts, []string{"Peak", "Peak (2)"}) {
+			t.Fatalf("dest = %q, err = %v, attempts = %q", dest, err, attempts)
+		}
+		if mustRead(t, filepath.Join(saves.Name(), "Peak", "level.dat")) != "other" ||
+			mustRead(t, filepath.Join(saves.Name(), dest, "level.dat")) != "new" {
+			t.Fatal("unexpected save contents")
+		}
+	})
+}
+
+func TestPublishMapRetryStops(t *testing.T) {
+	for _, cancel := range []bool{true, false} {
+		synctest.Test(t, func(t *testing.T) {
+			saves := stagedMap(t)
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			var wantErr error = syscall.Errno(5)
+			wantWait := 1500 * time.Millisecond
+			if cancel {
+				wantErr, wantWait = context.Canceled, time.Millisecond
+				time.AfterFunc(wantWait, stop)
+			}
+			calls := 0
+			start := time.Now()
+			dest, err := new(Service).publishMap(ctx, saves, "staged", "Peak", platform.Windows, func(_, _ string) error {
+				calls++
+				return syscall.Errno(5)
+			})
+			if dest != "" || !errors.Is(err, wantErr) || time.Since(start) != wantWait || cancel && calls != 1 {
+				t.Fatalf("cancel=%v: %q, %v after %v (%d calls)", cancel, dest, err, time.Since(start), calls)
+			}
+		})
 	}
 }
 
