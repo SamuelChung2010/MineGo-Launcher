@@ -57,6 +57,7 @@ type Options struct {
 type Command struct {
 	// Also redact opaque tokens in legacy session arguments and game output.
 	accessToken string
+	gameWindow  bool // Only Builder creates commands for interactive games.
 	// Path is the Java executable (javaw.exe on Windows).
 	Path string
 	Args []string

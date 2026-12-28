@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"strconv"
@@ -107,6 +108,8 @@ func NewRunner(pub event.Publisher, opts RunnerOptions) Runner {
 		decoder = defaultLogDecoder()
 	}
 	return &runner{
+		watchWindow:      platformWindowWatch(),
+		logf:             log.Printf,
 		pub:              pub,
 		clock:            clock,
 		decoder:          decoder,
@@ -116,6 +119,8 @@ func NewRunner(pub event.Publisher, opts RunnerOptions) Runner {
 }
 
 type runner struct {
+	watchWindow      windowWatch
+	logf             func(format string, args ...any)
 	pub              event.Publisher
 	clock            event.Clock
 	decoder          logDecoder
@@ -249,6 +254,10 @@ func (r *runner) Start(ctx context.Context, cmd *Command, name string) (Process,
 		done: make(chan struct{}),
 	}
 
+	stopWindowWatch := func() {}
+	if cmd.gameWindow {
+		stopWindowWatch = r.startWindowWatch(tree)
+	}
 	var pipesWG sync.WaitGroup
 	pipesWG.Add(2)
 	go func() {
@@ -275,6 +284,7 @@ func (r *runner) Start(ctx context.Context, cmd *Command, name string) (Process,
 		p.exited = true
 		wasKilled := p.killed
 		p.mu.Unlock()
+		stopWindowWatch()
 
 		// Give pipe readers a bounded window to drain any final buffered output
 		// from the exited game, then force-close readers if a descendant still

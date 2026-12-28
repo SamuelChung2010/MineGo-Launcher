@@ -97,6 +97,9 @@ func build(t *testing.T, v *meta.ClientJSON, p platform.Platform, opt Options) *
 	if err != nil {
 		t.Fatalf("Build(%s, %s): %v", v.ID, p, err)
 	}
+	if !cmd.gameWindow {
+		t.Fatal("Build returned a command without game window tracking")
+	}
 	return cmd
 }
 
