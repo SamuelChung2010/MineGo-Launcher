@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -165,6 +166,7 @@ func TestSearchFillSummaryZHBothSourcesAndCache(t *testing.T) {
 func TestSearchTranslateFailuresFallbackToOriginal(t *testing.T) {
 	cases := []struct {
 		name    string
+		timeout time.Duration
 		handler func(release <-chan struct{}) http.HandlerFunc
 	}{
 		{
@@ -211,7 +213,8 @@ func TestSearchTranslateFailuresFallbackToOriginal(t *testing.T) {
 			},
 		},
 		{
-			name: "timeout",
+			name:    "timeout",
+			timeout: 40 * time.Millisecond,
 			handler: func(release <-chan struct{}) http.HandlerFunc {
 				return func(w http.ResponseWriter, r *http.Request) {
 					select {
@@ -233,11 +236,29 @@ func TestSearchTranslateFailuresFallbackToOriginal(t *testing.T) {
 			f.handle(cfTranslate, h)
 
 			s := f.service("")
-			// Only the stalled handlers should race a short deadline.
+			// A timed-out request can reach the server after Search returns.
+			// Count attempts at the client before handing them to the transport.
+			var mrCalls, cfCalls atomic.Int64
+			baseRT := s.translator.http.Transport
+			if baseRT == nil {
+				baseRT = http.DefaultTransport
+			}
+			s.translator.http = &http.Client{
+				Transport: roundTripFuncTest(func(req *http.Request) (*http.Response, error) {
+					switch req.URL.Path {
+					case mrTranslate:
+						mrCalls.Add(1)
+					case cfTranslate:
+						cfCalls.Add(1)
+					}
+					return baseRT.RoundTrip(req)
+				}),
+			}
+
 			const requestTimeout = 10 * time.Second
 			s.translator.timeout = requestTimeout
-			if tc.name == "timeout" {
-				s.translator.timeout = 40 * time.Millisecond
+			if tc.timeout > 0 {
+				s.translator.timeout = tc.timeout
 			}
 			now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
 			var clockMu sync.Mutex
@@ -264,7 +285,7 @@ func TestSearchTranslateFailuresFallbackToOriginal(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Search failed on translate error: %v", err)
 			}
-			if tc.name == "timeout" && elapsed > time.Second {
+			if tc.timeout > 0 && elapsed > time.Second {
 				t.Errorf("timeout took %v, expected prompt return", elapsed)
 			}
 			if len(res.Projects) != 3 {
@@ -287,13 +308,16 @@ func TestSearchTranslateFailuresFallbackToOriginal(t *testing.T) {
 
 			// Immediately after failure (within cooldown), a repeated Search skips
 			// translation requests so searches do not stall repeatedly.
-			mrBefore := f.count(mrTranslate)
-			cfBefore := f.count(cfTranslate)
+			mrBefore, cfBefore := mrCalls.Load(), cfCalls.Load()
+			if mrBefore == 0 || cfBefore == 0 {
+				t.Fatalf("missing initial translation attempts: mr=%d cf=%d", mrBefore, cfBefore)
+			}
 			if _, err := s.Search(context.Background(), Query{Type: Mod}); err != nil {
 				t.Fatalf("cooldown Search failed: %v", err)
 			}
-			if f.count(mrTranslate) != mrBefore || f.count(cfTranslate) != cfBefore {
-				t.Errorf("cooldown did not skip requests: mr=%d->%d cf=%d->%d", mrBefore, f.count(mrTranslate), cfBefore, f.count(cfTranslate))
+			mrAfter, cfAfter := mrCalls.Load(), cfCalls.Load()
+			if mrAfter != mrBefore || cfAfter != cfBefore {
+				t.Errorf("cooldown did not skip requests: mr=%d->%d cf=%d->%d", mrBefore, mrAfter, cfBefore, cfAfter)
 			}
 
 			// Transient failures must not be cached: after cooldown expires and
