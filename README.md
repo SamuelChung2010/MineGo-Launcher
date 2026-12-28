@@ -7,7 +7,7 @@
 
 **[⬇ 下载最新版](https://github.com/SamuelChung2010/MineGo-Launcher/releases/latest)** · [怎么安装](#安装) · [使用前要知道](#使用前要知道) · [English](#english)
 
-![MineGo 界面演示：安装游戏版本，浏览 Mod、整合包和光影包](docs/images/minego-demo.gif)
+![MineGo 界面演示：安装游戏版本，浏览 Mod、整合包、数据包、资源包、光影包和地图](docs/images/minego-demo.gif)
 
 *v0.5.0 界面演示。账户、安装进度和部分加载器状态是示例，请以软件里显示的为准。*
 
