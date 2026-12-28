@@ -396,11 +396,11 @@ func runLoaderProcessors(h task.Handle, javaPath, root, temp string, p platform.
 				return fmt.Errorf("core: invalid processor SHA-1 for %q", path)
 			}
 		}
-		match, err := processorOutputs(ctx, step.Outputs)
+		mismatch, err := processorMismatch(ctx, step.Outputs)
 		if err != nil {
 			return err
 		}
-		if match {
+		if len(step.Outputs) > 0 && mismatch == "" {
 			continue
 		}
 		main, err := processorMain(step.Jar)
@@ -423,32 +423,32 @@ func runLoaderProcessors(h task.Handle, javaPath, root, temp string, p platform.
 			return fmt.Errorf("core: run processor %q: %w", step.Jar, err)
 		}
 		if len(step.Outputs) > 0 {
-			match, err = processorOutputs(ctx, step.Outputs)
+			mismatch, err = processorMismatch(ctx, step.Outputs)
 			if err != nil {
 				return err
 			}
-			if !match {
-				return fmt.Errorf("core: outputs of %q failed verification", step.Jar)
+			if mismatch != "" {
+				return fmt.Errorf("core: processor %q did not produce the expected file %q (missing or SHA-1 mismatch)", step.Jar, mismatch)
 			}
 		}
 	}
 	return ctx.Err()
 }
 
-func processorOutputs(ctx context.Context, outputs map[string]string) (bool, error) {
+func processorMismatch(ctx context.Context, outputs map[string]string) (string, error) {
 	for path, want := range outputs {
 		digests, err := fsutil.HashFile(ctx, path)
 		if errors.Is(err, os.ErrNotExist) {
-			return false, nil
+			return path, nil
 		}
 		if err != nil {
-			return false, err
+			return "", err
 		}
 		if !strings.EqualFold(digests.SHA1, want) {
-			return false, nil
+			return path, nil
 		}
 	}
-	return len(outputs) > 0, nil
+	return "", nil
 }
 
 func processorMain(path string) (string, error) {

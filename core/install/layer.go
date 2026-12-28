@@ -110,6 +110,15 @@ func (v *vanilla) installLayer(ctx context.Context, req Request, parent *install
 	if err := v.planLibraries(ctx, childReq, p); err != nil {
 		return err
 	}
+	for _, art := range p.generated {
+		path, err := gamePath(req.Root, "libraries/"+art.Path)
+		if err != nil {
+			return err
+		}
+		if plan.Process == nil || !strings.EqualFold(plan.Generated[path], art.SHA1) {
+			return fmt.Errorf("install: undeclared processor output %q", art.Path)
+		}
+	}
 	files := make([]download.File, 0, len(p.Files)+len(plan.Files))
 	for _, f := range plan.Files {
 		// Providers may only add inputs under libraries/ or their private temp.
@@ -148,6 +157,9 @@ func (v *vanilla) installLayer(ctx context.Context, req Request, parent *install
 		if err := plan.Process(ctx); err != nil {
 			return err
 		}
+	}
+	if err := p.verifyGenerated(ctx, req.Root); err != nil {
+		return err
 	}
 	if err := linkLayerClient(ctx, req.Root, dir, parent.Version.ID, &child); err != nil {
 		return err

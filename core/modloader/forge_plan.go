@@ -37,7 +37,7 @@ func (p *forgeProvider) planLibraries(ctx context.Context, z *zip.Reader, profil
 		if len(lib.Rules) > 0 && !meta.RulesAllow(lib.Rules, p.platform, nil) {
 			continue
 		}
-		_, file, err := p.planLibrary(ctx, z, profile, lib, root)
+		_, file, err := p.planLibrary(ctx, z, profile, lib, root, nil)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -58,7 +58,7 @@ func (p *forgeProvider) planLibraries(ctx context.Context, z *zip.Reader, profil
 			}
 			continue
 		}
-		art, _, err := p.planLibrary(ctx, z, profile, lib, root)
+		art, _, err := p.planLibrary(ctx, z, profile, lib, root, profile.outputs)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -105,7 +105,7 @@ func setForgeArtifact(row map[string]json.RawMessage, art meta.LibraryArtifact) 
 	return err
 }
 
-func (p *forgeProvider) planLibrary(ctx context.Context, z *zip.Reader, profile *forgeProfile, lib meta.Library, root string) (meta.LibraryArtifact, *download.File, error) {
+func (p *forgeProvider) planLibrary(ctx context.Context, z *zip.Reader, profile *forgeProfile, lib meta.Library, root string, outputs map[string]string) (meta.LibraryArtifact, *download.File, error) {
 	var art meta.LibraryArtifact
 	if err := ctx.Err(); err != nil {
 		return art, nil, err
@@ -139,7 +139,16 @@ func (p *forgeProvider) planLibrary(ctx context.Context, z *zip.Reader, profile 
 	}
 	if art.URL == "" {
 		if !embedded && lib.Downloads != nil {
-			return art, nil, fmt.Errorf("missing embedded library %s", lib.Name)
+			hash, generated := outputs[target]
+			if !generated {
+				return art, nil, fmt.Errorf("missing embedded library %s", lib.Name)
+			}
+			if art.SHA1 != "" && !strings.EqualFold(art.SHA1, hash) {
+				return art, nil, fmt.Errorf("conflicting processor SHA-1 for %s", lib.Name)
+			}
+			// Persist the local origin so a later repair never invents a Maven URL.
+			art.URL, art.SHA1 = "minego:processor", hash
+			return art, nil, nil
 		}
 		base := lib.URL
 		// Embedded Forge/NeoForge libraries have no URL in modern installers.

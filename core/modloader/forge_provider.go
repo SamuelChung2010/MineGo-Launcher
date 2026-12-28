@@ -77,11 +77,22 @@ func (p *forgeProvider) Plan(ctx context.Context, req PlanRequest) (*Result, err
 		return nil, err
 	}
 	result := &Result{VersionID: req.VersionID}
-	result.VersionJSON, result.Files, err = p.planLibraries(ctx, &z.Reader, profile, child, root)
+	result.Processors, err = planForgeProcessors(ctx, profile, &z.Reader, root, installer, temp, req.GameVersion)
 	if err != nil {
 		return nil, err
 	}
-	result.Processors, err = planForgeProcessors(ctx, profile, &z.Reader, root, installer, temp, req.GameVersion)
+	for _, step := range result.Processors {
+		for path, hash := range step.Outputs {
+			if profile.outputs == nil {
+				profile.outputs = make(map[string]string)
+			}
+			if old, ok := profile.outputs[path]; ok && old != hash {
+				return nil, fmt.Errorf("conflicting processor outputs for %q", path)
+			}
+			profile.outputs[path] = hash
+		}
+	}
+	result.VersionJSON, result.Files, err = p.planLibraries(ctx, &z.Reader, profile, child, root)
 	if err != nil {
 		return nil, err
 	}

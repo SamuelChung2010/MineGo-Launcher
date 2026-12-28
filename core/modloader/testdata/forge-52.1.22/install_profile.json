@@ -1,0 +1,39 @@
+{
+  "minecraft": "1.21.1",
+  "data": {
+    "MC_OFF": {
+      "client": "[net.minecraft:client:1.21.1:official]",
+      "server": "[net.minecraft:server:1.21.1:official]"
+    },
+    "BINPATCH": {
+      "client": "/data/client.lzma",
+      "server": "/data/server.lzma"
+    },
+    "PATCHED": {
+      "client": "[net.minecraftforge:forge:1.21.1-52.1.22:client]",
+      "server": "[net.minecraftforge:forge:1.21.1-52.1.22:server]"
+    },
+    "PATCHED_SHA": {
+      "client": "'1a83ce5acc826f5d71c7f7ce29a3908df7251049'",
+      "server": "'95003ff29271725744db4b83654c4d0669913e0f'"
+    }
+  },
+  "processors": [
+    {
+      "jar": "net.minecraftforge:binarypatcher:1.2.0",
+      "args": [
+        "--clean",
+        "{MC_OFF}",
+        "--output",
+        "{PATCHED}",
+        "--apply",
+        "{BINPATCH}",
+        "--data",
+        "--unpatched"
+      ],
+      "outputs": {
+        "{PATCHED}": "{PATCHED_SHA}"
+      }
+    }
+  ]
+}

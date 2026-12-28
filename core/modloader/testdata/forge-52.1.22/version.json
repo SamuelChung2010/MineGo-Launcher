@@ -1,0 +1,17 @@
+{
+  "inheritsFrom": "1.21.1",
+  "mainClass": "net.minecraftforge.bootstrap.ForgeBootstrap",
+  "libraries": [
+    {
+      "name": "net.minecraftforge:forge:1.21.1-52.1.22:client",
+      "downloads": {
+        "artifact": {
+          "path": "net/minecraftforge/forge/1.21.1-52.1.22/forge-1.21.1-52.1.22-client.jar",
+          "url": "",
+          "sha1": "1a83ce5acc826f5d71c7f7ce29a3908df7251049",
+          "size": 28056424
+        }
+      }
+    }
+  ]
+}
