@@ -27,6 +27,8 @@ func (f *FakeCore) folderLocked(id string, t content.ProjectType, world string) 
 		key.version = in.VersionID
 	}
 	switch t {
+	case content.Map:
+		return key, fmt.Errorf("暂不支持管理已安装的地图")
 	case content.Datapack:
 		if world == "" || !slices.Contains(f.worlds[id], world) {
 			return key, fmt.Errorf("请选择有效的世界")

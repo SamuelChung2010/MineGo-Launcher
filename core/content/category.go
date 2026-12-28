@@ -30,6 +30,15 @@ func mr(slugs ...string) []string { return slugs }
 // /v1/categories?gameId=432 on 2026-12-11, see testdata). Read-only package
 // data; never mutated.
 var categoryTables = map[ProjectType][]categoryDef{
+	Map: {
+		def("adventure", "冒险", "", nil, 248),
+		def("creation", "创造", "", nil, 249),
+		def("game", "小游戏", "", nil, 250),
+		def("parkour", "跑酷", "", nil, 251),
+		def("puzzle", "解谜", "", nil, 252),
+		def("survival", "生存", "", nil, 253),
+		def("modded", "模组地图", "", nil, 4464),
+	},
 	Mod: {
 		def("worldgen", "世界元素", "", mr("worldgen"), 406),
 		def("biomes", "生物群系", "worldgen", nil, 407),
