@@ -40,6 +40,8 @@
 
 如果系统说文件“已损坏”或含有恶意软件，请不要打开，删掉它并[告诉我们](https://github.com/SamuelChung2010/MineGo-Launcher/issues)。
 
+更详细的安装、校验和卸载步骤见 [v0.5.0 的说明](docs/releases/v0.5.0.md)。
+
 目前没有 Intel 芯片 Mac 和 ARM 版 Windows、Linux 的安装包。
 
 ## 使用前要知道
