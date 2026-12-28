@@ -40,6 +40,8 @@ var ErrNoDistribution = errors.New("content: the author does not allow downloads
 // curseForgeClass is the CurseForge class (classId) of each project type.
 func curseForgeClass(t ProjectType) (int, bool) {
 	switch t {
+	case Map:
+		return 17, true
 	case Mod:
 		return 6, true
 	case ResourcePack:

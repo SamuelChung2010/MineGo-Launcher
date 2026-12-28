@@ -54,6 +54,12 @@ func (f *FakeCore) SearchContent(ctx context.Context, q content.Query) (*content
 		sources = []content.Source{q.Source}
 	}
 	res := &content.SearchResult{Projects: []content.Project{}}
+	if q.Type == content.Map {
+		if q.Source == content.Modrinth {
+			return res, nil
+		}
+		sources = []content.Source{content.CurseForge}
+	}
 	limit := q.Limit
 	if limit <= 0 {
 		limit = content.DefaultLimit
@@ -245,6 +251,10 @@ func (f *FakeCore) contentScript(req core.ContentRequest) []scriptStep {
 		return failScript("instance.not-found", "找不到实例："+req.InstanceID)
 	}
 	switch req.Type {
+	case content.Map:
+		if req.File.Source != content.CurseForge {
+			return failScript("content.bad-source", "地图仅支持 CurseForge")
+		}
 	case content.Mod, content.ResourcePack, content.Shader:
 	case content.Datapack:
 		if req.World == "" {
@@ -262,7 +272,7 @@ func (f *FakeCore) contentScript(req core.ContentRequest) []scriptStep {
 		return failScript("content.no-download-url", "作者不允许第三方下载这个文件，请到项目页面手动下载")
 	}
 	items := 1
-	if req.WithDependencies {
+	if req.Type != content.Map && req.WithDependencies {
 		for _, d := range req.File.Dependencies {
 			if d.Required {
 				items++
@@ -273,6 +283,16 @@ func (f *FakeCore) contentScript(req core.ContentRequest) []scriptStep {
 	rec.File = cloneFile(req.File)
 	return downloadScript(items, max(req.File.Size, 1)*int64(items), 0, f.failFiles[req.File.ID], func() {
 		f.installed = append(f.installed, rec)
+		if rec.Type == content.Map {
+			worlds := f.worlds[rec.InstanceID]
+			base := strings.TrimSuffix(rec.File.FileName, ".zip")
+			name := base
+			for i := 2; slices.Contains(worlds, name); i++ {
+				name = fmt.Sprintf("%s (%d)", base, i)
+			}
+			f.worlds[rec.InstanceID] = append(worlds, name)
+			return
+		}
 		f.recordLocalLocked(rec)
 	})
 }
@@ -587,6 +607,7 @@ func pageURL(src content.Source, t content.ProjectType, slug string) string {
 		content.Datapack:     "data-packs",
 		content.ResourcePack: "texture-packs",
 		content.Shader:       "shaders",
+		content.Map:          "worlds",
 	}[t]
 	return "https://www.curseforge.com/minecraft/" + class + "/" + slug
 }

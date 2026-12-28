@@ -197,6 +197,8 @@ func downloadTabProjectType(tab string) (content.ProjectType, bool) {
 		return content.Datapack, true
 	case DownloadTabResourcePack:
 		return content.ResourcePack, true
+	case DownloadTabMap:
+		return content.Map, true
 	case DownloadTabShader:
 		return content.Shader, true
 	default:
@@ -327,6 +329,9 @@ func (m *Model) buildContentQuery(t content.ProjectType, st *contentPageState) c
 		Sort:        st.querySort.Peek(),
 		Offset:      0,
 		Limit:       st.effectiveLimit(),
+	}
+	if t == content.Map {
+		q.Source = content.CurseForge
 	}
 	if t == content.Mod {
 		q.Loader = st.queryLoader.Peek()
@@ -750,6 +755,10 @@ func (m *Model) contentListPage(t content.ProjectType) {
 			// Source select.
 			ui.Column().Style(contentFieldStyle, s.Grow(1)).Children(func() {
 				ui.Text("来源").Style(contentFieldLabelStyle)
+				if t == content.Map {
+					ui.Text(content.CurseForge.Name()).Style(filterStyle)
+					return
+				}
 				srcSel := ui.SelectBase(st.querySource)
 				srcSel.Trigger.Label("来源").Style(filterStyle).Children(func() {
 					ui.Text(func() string { return st.querySource.Get().Name() }).Style(s.SingleLine(true))
@@ -1025,7 +1034,7 @@ func (m *Model) contentListPage(t content.ProjectType) {
 
 	// Bottom MCIM attribution.
 	ui.Row().Style(installAttributionStyle).Children(func() {
-		ui.Text(communitySourceAttribution).Style(captionStyle)
+		ui.Text(contentAttribution(t)).Style(captionStyle)
 	})
 }
 
@@ -1119,6 +1128,8 @@ func projectTypeIcon(t content.ProjectType) *ui.SVG {
 		return iconGrid
 	case content.ResourcePack:
 		return iconImage
+	case content.Map:
+		return iconLayers
 	case content.Shader:
 		return iconSun
 	default:
@@ -1210,4 +1221,11 @@ func formatSourceErrors(errs []content.SourceError) string {
 		}
 	}
 	return "部分来源不可用：" + strings.Join(parts, "、") + "，当前仅显示其余来源结果"
+}
+
+func contentAttribution(t content.ProjectType) string {
+	if t == content.Map {
+		return "数据来源：MCIM（CurseForge 镜像）"
+	}
+	return communitySourceAttribution
 }

@@ -142,13 +142,18 @@ func demoProjects(extra int) []*fakeProject {
 		{content.Datapack, demoDatapacks},
 		{content.ResourcePack, demoResourcePacks},
 		{content.Shader, demoShaders},
+		{content.Map, nil},
 	}
 	var out []*fakeProject
 	for ti, tb := range tables {
 		for _, e := range tb.entries {
 			out = append(out, e.project(tb.t))
 		}
-		for i := range extra {
+		count := extra
+		if tb.t == content.Map {
+			count += 14
+		} // Two samples per category.
+		for i := range count {
 			out = append(out, generatedProject(tb.t, ti, i))
 		}
 	}
@@ -189,6 +194,9 @@ func (e demoEntry) project(t content.ProjectType) *fakeProject {
 // generatedProject is the i-th generated project of type t, the ti-th type.
 func generatedProject(t content.ProjectType, ti, i int) *fakeProject {
 	src := []content.Source{mr, cf}[i%2]
+	if t == content.Map {
+		src = cf
+	}
 	slug := fmt.Sprintf("sample-%s-%04d", t, i+1)
 	id := strconv.Itoa(2_000_000 + ti*1_000_000 + i) // unique, unlike a hash
 	if src == mr {
@@ -224,6 +232,9 @@ func generatedProject(t content.ProjectType, ti, i int) *fakeProject {
 			Created:      daysAgo(400 + i%900),
 		},
 	}
+	if t == content.Map && i == 2 {
+		p.noURL = true
+	}
 	if i%7 != 6 {
 		p.IconURL = iconURL(src, id)
 	}
@@ -240,6 +251,8 @@ func typeTitle(t content.ProjectType) string {
 		return "Resource Pack"
 	case content.Shader:
 		return "Shader"
+	case content.Map:
+		return "Map"
 	}
 	return "Mod"
 }

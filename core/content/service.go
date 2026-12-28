@@ -165,7 +165,7 @@ func (s *Service) Search(ctx context.Context, q Query) (*SearchResult, error) {
 	default:
 		return nil, fmt.Errorf("content: unknown source %q", q.Source)
 	}
-	if (q.Source == AllSources || q.Source == Modrinth) && (q.Category == "" || len(mrCategories) > 0) {
+	if q.Type != Map && (q.Source == AllSources || q.Source == Modrinth) && (q.Category == "" || len(mrCategories) > 0) {
 		jobs = append(jobs, job{Modrinth, func(ctx context.Context) (*SearchResult, error) {
 			return s.modrinth.search(ctx, q, mrCategories)
 		}})
@@ -279,6 +279,9 @@ func (s *Service) projectFiles(ctx context.Context, source Source, t ProjectType
 	}
 	switch source {
 	case Modrinth:
+		if t == Map {
+			return nil, errors.New("content: maps are only available on CurseForge")
+		}
 		return s.modrinth.files(ctx, t, projectID, gameVersion, loader)
 	case CurseForge:
 		if t == Mod && loader == modloader.LegacyFabric {

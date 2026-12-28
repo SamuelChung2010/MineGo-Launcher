@@ -760,3 +760,32 @@ func TestInstallModpack(t *testing.T) {
 		wantFailed(t, stepToEnd(t, fc, fc.InstallModpack(c.req)), c.code)
 	}
 }
+
+func TestMapOnlyCreatesSave(t *testing.T) {
+	fc := newManual(t, Options{FailSources: []content.Source{content.Modrinth}})
+	res := search(t, fc, content.Query{Type: content.Map})
+	if len(res.Projects) == 0 || len(res.Failed) != 0 {
+		t.Fatal(res)
+	}
+	for _, p := range res.Projects {
+		if p.Source != content.CurseForge || len(p.Loaders) != 0 {
+			t.Fatal(p)
+		}
+	}
+	const id = "inst-1.21.4"
+	before, _ := fc.Worlds(t.Context(), id)
+	file := content.File{Source: content.CurseForge, FileName: "Peak.zip", URL: "demo"}
+	for range 2 {
+		info := stepToEnd(t, fc, fc.InstallContent(core.ContentRequest{InstanceID: id, Type: content.Map, File: file}))
+		if info.State != task.Succeeded {
+			t.Fatal(info)
+		}
+	}
+	after, err := fc.Worlds(t.Context(), id)
+	if err != nil || len(after) != len(before)+2 || !slices.Contains(after, "Peak (2)") {
+		t.Fatal(after, err)
+	}
+	if _, err := fc.InstalledContent(t.Context(), id, content.Map, ""); err == nil {
+		t.Fatal("maps in local management")
+	}
+}

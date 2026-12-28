@@ -283,6 +283,7 @@ func TestCommunityPagesDefaultPopularAndMCIMAttribution(t *testing.T) {
 		{"数据包", "Incendium", false},
 		{"资源包", "Faithful 32x", false},
 		{"光影包", "Complementary Shaders", false},
+		{"地图", "Sample Map 0001", false},
 	}
 
 	for _, tc := range cases {

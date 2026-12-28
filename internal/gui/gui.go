@@ -57,6 +57,7 @@ const (
 	DownloadTabDatapack     = string(content.Datapack)
 	DownloadTabResourcePack = string(content.ResourcePack)
 	DownloadTabShader       = string(content.Shader)
+	DownloadTabMap          = string(content.Map)
 )
 
 type loaderLoadStatus int
@@ -1755,6 +1756,7 @@ func (m *Model) downloadHubPage(positions map[string]*ui.ScrollState, summary *u
 				navigationItem(m.downloadTab, DownloadTabDatapack, iconGrid, "数据包")
 				navigationItem(m.downloadTab, DownloadTabResourcePack, iconImage, "资源包")
 				navigationItem(m.downloadTab, DownloadTabShader, iconSun, "光影包")
+				navigationItem(m.downloadTab, DownloadTabMap, iconLayers, "地图")
 			})
 		}).Label("下载分类").Style(sidebarListStyle)
 		ui.Column().Style(sidebarFooterStyle).Children(func() {
