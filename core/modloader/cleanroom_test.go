@@ -55,7 +55,7 @@ func TestIntegrationCleanroomPlan(t *testing.T) {
 	const coord = "com.cleanroommc:cleanroom:" + version + ":universal"
 	rel, _ := meta.MavenPath(coord)
 	universal := []byte("verified universal")
-	for _, tc := range []string{"ok", "installer", "universal", "missing", "wrong game", "old Java", "new Java", "classifier", "path", "size", "sha1", "url"} {
+	for _, tc := range []string{"ok", "installer", "universal", "missing", "wrong game", "main", "processors", "old Java", "new Java", "classifier", "path", "size", "sha1", "url"} {
 		t.Run(tc, func(t *testing.T) {
 			game := cleanroomGame
 			if tc == "wrong game" {
@@ -94,11 +94,17 @@ func TestIntegrationCleanroomPlan(t *testing.T) {
 					Rules:     []meta.Rule{{Action: "allow", OS: &meta.OSRule{Name: n.os, Arch: n.arch}}},
 					Downloads: &meta.LibraryDownloads{Classifiers: map[string]meta.LibraryArtifact{n.key: a}}})
 			}
+			if tc == "main" {
+				v.MainClass = "vanilla.Main"
+			}
 			child, err := json.Marshal(v)
 			if err != nil {
 				t.Fatal(err)
 			}
 			entries := map[string][]byte{"install_profile.json": fmt.Appendf(nil, `{"minecraft":%q}`, game), "version.json": child, "maven/" + rel: universal}
+			if tc == "processors" {
+				entries["install_profile.json"] = []byte(`{"minecraft":"1.12.2","processors":[{"jar":"example:tool:1"}]}`)
+			}
 			if tc == "universal" {
 				entries["maven/"+rel] = make([]byte, len(universal))
 			}
