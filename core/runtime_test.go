@@ -96,26 +96,48 @@ func TestRuntimeProgressAccumulates(t *testing.T) {
 }
 
 func TestManualJavaRequirement(t *testing.T) {
+	win64 := platform.Platform{OS: platform.Windows, Arch: platform.X86_64}
+	winARM := platform.Platform{OS: platform.Windows, Arch: platform.ARM64}
+	macARM := platform.Platform{OS: platform.MacOS, Arch: platform.ARM64}
+	linuxARM := platform.Platform{OS: platform.Linux, Arch: platform.ARM64}
+	linux64 := platform.Platform{OS: platform.Linux, Arch: platform.X86_64}
 	for _, tc := range []struct {
-		name   string
-		os     platform.OS
-		major  int
-		arch   platform.Arch
-		reject bool
+		name            string
+		host            platform.Platform
+		required, major int
+		arch            platform.Arch
+		reject          bool
 	}{
-		{"legacy Intel", platform.MacOS, 8, platform.X86_64, false},
-		{"legacy ARM", platform.MacOS, 8, platform.ARM64, true},
-		{"higher", platform.MacOS, 17, platform.X86_64, false},
-		{"unknown major", platform.MacOS, 0, platform.ARM64, false},
-		{"unknown arch", platform.MacOS, 8, "", false},
-		{"Windows x64 emulation", platform.Windows, 8, platform.X86_64, false},
-		{"emulation still needs Java 8", platform.Windows, 7, platform.X86_64, true},
-		{"Linux ARM", platform.Linux, 8, platform.X86_64, true},
+		{"legacy Intel", macARM, 8, 8, platform.X86_64, false},
+		{"legacy ARM", macARM, 8, 8, platform.ARM64, true},
+		{"higher", macARM, 8, 17, platform.X86_64, false},
+		{"legacy ARM higher", macARM, 8, 17, platform.ARM64, true},
+		{"unknown major", macARM, 8, 0, platform.ARM64, false},
+		{"unknown arch", macARM, 8, 8, "", false},
+		{"Windows x64 emulation", winARM, 8, 8, platform.X86_64, false},
+		{"emulation still needs Java 8", winARM, 8, 7, platform.X86_64, true},
+		{"Windows ARM64 x64", winARM, 17, 17, platform.X86_64, false},
+		{"Windows ARM64 x86", winARM, 17, 17, platform.X86, false},
+		{"Windows x64 x86", win64, 17, 17, platform.X86, false},
+		{"Windows x64 ARM64", win64, 17, 17, platform.ARM64, true},
+		{"Windows ARM64 old x64", winARM, 17, 8, platform.X86_64, true},
+		{"Windows ARM64 old x86", winARM, 17, 8, platform.X86, true},
+		{"Windows x64 old x86", win64, 17, 8, platform.X86, true},
+		{"macOS Intel", macARM, 17, 17, platform.X86_64, false},
+		{"macOS native", macARM, 17, 17, platform.ARM64, false},
+		{"macOS old Intel", macARM, 17, 8, platform.X86_64, true},
+		{"macOS x86", macARM, 17, 17, platform.X86, true},
+		{"Linux ARM", linuxARM, 8, 8, platform.X86_64, true},
+		{"Linux ARM64 x64", linuxARM, 17, 17, platform.X86_64, true},
+		{"Linux x64 ARM64", linux64, 17, 17, platform.ARM64, true},
+		{"Linux x64 x86", linux64, 17, 17, platform.X86, true},
 	} {
-		p := platform.Platform{OS: tc.os, Arch: platform.ARM64}
-		err := checkManualJava(runtimeRequirement(&meta.ClientJSON{}, p), java.Runtime{Major: tc.major, Arch: tc.arch})
-		if (err != nil) != tc.reject {
-			t.Errorf("%s: %v", tc.name, err)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			v := &meta.ClientJSON{JavaVersion: &meta.JavaVersion{MajorVersion: tc.required}}
+			err := checkManualJava(runtimeRequirement(v, tc.host), java.Runtime{Major: tc.major, Arch: tc.arch})
+			if (err != nil) != tc.reject {
+				t.Errorf("checkManualJava: %v, want rejection %t", err, tc.reject)
+			}
+		})
 	}
 }

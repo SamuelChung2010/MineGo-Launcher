@@ -174,19 +174,25 @@ func TestIntegrationManualJavaLaunch(t *testing.T) {
 		}
 	}
 	reject(id, "Java 8")
+	// Windows ARM64 accepts all three known Java architectures. Exercise
+	// the instance rejection there with a compatible but outdated x86 JDK.
+	major := "21"
+	if e.plat.OS == platform.Windows && e.plat.Arch == platform.ARM64 {
+		major = "17"
+	}
 	wrong := platform.ARM64
 	if e.plat.Arch == wrong {
 		wrong = platform.X86
 	}
 	dir := t.TempDir()
-	putGameFile(t, dir, "release", "JAVA_VERSION=\"21.0.1\"\nOS_ARCH=\""+string(wrong)+"\"\n")
+	putGameFile(t, dir, "release", "JAVA_VERSION=\""+major+".0.1\"\nOS_ARCH=\""+string(wrong)+"\"\n")
 	exe := "bin/java" + e.plat.ExecutableSuffix()
 	putGameFile(t, dir, exe, "fixture")
 	in := instance.Instance{ID: "manual", Name: "Manual", VersionID: id, JavaPath: filepath.Join(dir, exe)}
 	if err := e.s.SaveInstance(ctx, in); err != nil {
 		t.Fatal(err)
 	}
-	reject(in.ID, string(wrong)+" Java 21")
+	reject(in.ID, string(wrong)+" Java "+major)
 	in.JavaPath = newFakeRuntime(t, "25.0.1").Java
 	if err := e.s.SaveInstance(ctx, in); err != nil {
 		t.Fatal(err)
