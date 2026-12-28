@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/SamuelChung2010/MineGo/core/event"
 	"github.com/SamuelChung2010/MineGo/core/instance"
 	"github.com/SamuelChung2010/MineGo/core/netx"
+	"github.com/SamuelChung2010/MineGo/core/platform"
 )
 
 // Hold the first client transfer until its request is cancelled. Subsequent
@@ -143,5 +145,57 @@ func TestIntegrationLaunchVersionID(t *testing.T) {
 	events := e.rec.waitFor(t, "version game exit", func(ev event.Event) bool { return ev.Kind == event.GameExited })
 	if exit := events[len(events)-1]; !cleanExit(exit) {
 		t.Fatalf("exit: %+v", exit)
+	}
+}
+
+func TestIntegrationManualJavaLaunch(t *testing.T) {
+	e := newE2E(t)
+	e.settings(t)
+	ctx := t.Context()
+	cfg, err := e.s.Settings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.JavaPath = newFakeRuntime(t, "1.8.0_412").Java
+	if err := e.s.SaveSettings(cfg); err != nil {
+		t.Fatal(err)
+	}
+	id := e.w.release.ID
+	if err := e.s.tasks.Wait(ctx, e.s.Install(id)); err != nil {
+		t.Fatalf("install with old Java: %v", err)
+	}
+	reject := func(id, current string) {
+		t.Helper()
+		err := e.s.tasks.Wait(ctx, e.s.Launch(id))
+		for _, part := range []string{string(e.plat.Arch) + " Java 21", current, "自动选择", "指定符合要求的 Java"} {
+			if err == nil || !strings.Contains(err.Error(), part) {
+				t.Fatalf("launch %s: %v, want %q", id, err, part)
+			}
+		}
+	}
+	reject(id, "Java 8")
+	wrong := platform.ARM64
+	if e.plat.Arch == wrong {
+		wrong = platform.X86
+	}
+	dir := t.TempDir()
+	putGameFile(t, dir, "release", "JAVA_VERSION=\"21.0.1\"\nOS_ARCH=\""+string(wrong)+"\"\n")
+	exe := "bin/java" + e.plat.ExecutableSuffix()
+	putGameFile(t, dir, exe, "fixture")
+	in := instance.Instance{ID: "manual", Name: "Manual", VersionID: id, JavaPath: filepath.Join(dir, exe)}
+	if err := e.s.SaveInstance(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	reject(in.ID, string(wrong)+" Java 21")
+	in.JavaPath = newFakeRuntime(t, "25.0.1").Java
+	if err := e.s.SaveInstance(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.tasks.Wait(ctx, e.s.Launch(in.ID)); err != nil {
+		t.Fatal(err)
+	}
+	events := e.rec.waitFor(t, "higher Java exit", func(ev event.Event) bool { return ev.Kind == event.GameExited })
+	if !cleanExit(events[len(events)-1]) {
+		t.Fatal("higher Java failed")
 	}
 }

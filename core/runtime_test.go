@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/SamuelChung2010/MineGo/core/event"
+	"github.com/SamuelChung2010/MineGo/core/java"
 	"github.com/SamuelChung2010/MineGo/core/meta"
 	"github.com/SamuelChung2010/MineGo/core/platform"
 	"github.com/SamuelChung2010/MineGo/core/settings"
@@ -91,5 +92,30 @@ func TestRuntimeProgressAccumulates(t *testing.T) {
 	p := findTask(t, s, id).Progress
 	if p.Items != 3 || p.ItemsTotal != 3 || p.Bytes != 150 || p.BytesTotal != 150 {
 		t.Fatalf("top-level progress: %+v", p)
+	}
+}
+
+func TestManualJavaRequirement(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		os     platform.OS
+		major  int
+		arch   platform.Arch
+		reject bool
+	}{
+		{"legacy Intel", platform.MacOS, 8, platform.X86_64, false},
+		{"legacy ARM", platform.MacOS, 8, platform.ARM64, true},
+		{"higher", platform.MacOS, 17, platform.X86_64, false},
+		{"unknown major", platform.MacOS, 0, platform.ARM64, false},
+		{"unknown arch", platform.MacOS, 8, "", false},
+		{"Windows x64 emulation", platform.Windows, 8, platform.X86_64, false},
+		{"emulation still needs Java 8", platform.Windows, 7, platform.X86_64, true},
+		{"Linux ARM", platform.Linux, 8, platform.X86_64, true},
+	} {
+		p := platform.Platform{OS: tc.os, Arch: platform.ARM64}
+		err := checkManualJava(runtimeRequirement(&meta.ClientJSON{}, p), java.Runtime{Major: tc.major, Arch: tc.arch})
+		if (err != nil) != tc.reject {
+			t.Errorf("%s: %v", tc.name, err)
+		}
 	}
 }

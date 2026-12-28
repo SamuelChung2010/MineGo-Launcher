@@ -92,3 +92,21 @@ func (s *service) ensureJava(h task.Handle, req java.Requirement, path string) (
 	}
 	return rt, nil
 }
+
+const manualJavaAdvice = "请在设置中把 Java 改为自动选择，或指定符合要求的 Java。"
+
+// checkManualJava applies only at launch. Installing with an older JDK
+// still lets the user choose a different runtime for the new instance.
+func checkManualJava(req java.Requirement, rt java.Runtime) error {
+	p := req.Platform
+	if rt.Major <= 0 || rt.Arch == "" {
+		return nil
+	}
+	// Windows ARM64 can run x64 Java with the Windows x64 natives
+	// shipped alongside ARM64 natives (e.g. Minecraft 1.20.1).
+	windowsX64 := p.OS == platform.Windows && p.Arch == platform.ARM64 && rt.Arch == platform.X86_64
+	if rt.Major < req.Major || (rt.Arch != p.Arch && !windowsX64) {
+		return fmt.Errorf("此版本需要 %s Java %d 或更高版本，指定的是 %s Java %d。%s", p.Arch, req.Major, rt.Arch, rt.Major, manualJavaAdvice)
+	}
+	return nil
+}
