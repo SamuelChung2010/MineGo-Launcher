@@ -60,7 +60,8 @@ type planned struct {
 // against its size and SHA-1/SHA-512 before it appears under its name, and a
 // file whose name is already there is not downloaded again. Dependencies are
 // resolved before anything is downloaded: one that cannot be fails the
-// install. Modpacks are not installed here.
+// install. Maps instead become new saves without dependency resolution.
+// Modpacks are not installed here.
 func (s *Service) Install(h task.Handle, req InstallRequest) error {
 	if s.downloads == nil {
 		return errors.New("content: Service has no download engine")
@@ -73,6 +74,9 @@ func (s *Service) Install(h task.Handle, req InstallRequest) error {
 	realBase, err := resolveRealPath(req.GameDir)
 	if err != nil {
 		return fmt.Errorf("content: resolve instance directory %q: %w", req.GameDir, err)
+	}
+	if req.Type == Map {
+		return s.installMap(h, realBase, req.File)
 	}
 	dir, relDir, err := targetDir(req.GameDir, realBase, req.Type, req.File, req.World)
 	if err != nil {
@@ -531,18 +535,23 @@ func (s *Service) prepareDownload(realBase string, p planned) (df download.File,
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return df, "", false, fmt.Errorf("content: %w", err)
 	}
+	df, err = s.verifiedDownload(f)
+	return df, relDir, false, err
+}
+
+func (s *Service) verifiedDownload(f File) (download.File, error) {
 	if f.URL == "" {
-		return df, "", false, fmt.Errorf("%w: %s", ErrNoDistribution, f.FileName)
+		return download.File{}, fmt.Errorf("%w: %s", ErrNoDistribution, f.FileName)
 	}
 	if f.SHA1 == "" && f.SHA512 == "" {
-		return df, "", false, fmt.Errorf("content: %s has no SHA-1 or SHA-512 to verify it with", f.FileName)
+		return download.File{}, fmt.Errorf("content: %s has no SHA-1 or SHA-512 to verify it with", f.FileName)
 	}
 	return download.File{
 		URLs:     s.files.Candidates(f.URL),
 		Size:     f.Size,
 		Hash:     download.Hash{SHA1: strings.ToLower(f.SHA1), SHA512: strings.ToLower(f.SHA512)},
 		Required: true,
-	}, relDir, false, nil
+	}, nil
 }
 
 // commitStagedFile writes a verified staged file into baseRoot/relDir/fileName
