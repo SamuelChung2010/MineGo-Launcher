@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/SamuelChung2010/MineGo/core/internal/fsutil"
@@ -98,14 +99,28 @@ func parseForgeProfile(z *zip.Reader, game, id string) (*forgeProfile, *meta.Cli
 	}
 	fields["id"], _ = json.Marshal(id)
 	fields["inheritsFrom"], _ = json.Marshal(game)
-	// The pipeline installs vanilla once under its own ID. The child has
-	// no duplicate client jar under its new version directory.
-	if child.Jar == "" {
+	// BootstrapLauncher filters by file name. Leave jar unset here so
+	// linkLayerClient gives the vanilla client the name in the ignore list.
+	if child.Jar == "" && !ignoresVersionJar(&child) {
 		child.Jar = game
 		fields["jar"], _ = json.Marshal(game)
 	}
 	profile.childJSON, err = json.Marshal(fields)
 	return &profile, &child, err
+}
+
+func ignoresVersionJar(child *meta.ClientJSON) bool {
+	if child.MainClass != "cpw.mods.bootstraplauncher.BootstrapLauncher" || child.Arguments == nil {
+		return false
+	}
+	for _, arg := range child.Arguments.JVM {
+		for _, value := range arg.Value {
+			if list, ok := strings.CutPrefix(value, "-DignoreList="); ok && slices.Contains(strings.Split(list, ","), "${version_name}.jar") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // forgePath checks portable archive and Maven paths, including existing links.

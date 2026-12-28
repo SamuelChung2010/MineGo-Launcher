@@ -1,0 +1,10 @@
+{
+  "id": "neoforge-21.1.269",
+  "inheritsFrom": "1.21.1",
+  "mainClass": "cpw.mods.bootstraplauncher.BootstrapLauncher",
+  "arguments": {
+    "jvm": [
+      "-DignoreList=client-extra,${version_name}.jar"
+    ]
+  }
+}
