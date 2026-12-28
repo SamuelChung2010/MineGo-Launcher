@@ -92,3 +92,29 @@ func (s *service) ensureJava(h task.Handle, req java.Requirement, path string) (
 	}
 	return rt, nil
 }
+
+const manualJavaAdvice = "请在设置中把 Java 改为自动选择，或指定符合要求的 Java。"
+
+// checkManualJava applies only at launch. Installing with an older JDK
+// still lets the user choose a different runtime for the new instance.
+func checkManualJava(req java.Requirement, rt java.Runtime) error {
+	p := req.Platform
+	if rt.Major <= 0 || rt.Arch == "" {
+		return nil
+	}
+	// Some versions ship natives for multiple architectures. Allow Java
+	// under Windows emulation or Rosetta without relaxing the minimum major.
+	compatible := rt.Arch == p.Arch
+	switch p.OS {
+	case platform.Windows:
+		compatible = compatible ||
+			(p.Arch == platform.ARM64 && rt.Arch == platform.X86_64) ||
+			((p.Arch == platform.X86_64 || p.Arch == platform.ARM64) && rt.Arch == platform.X86)
+	case platform.MacOS:
+		compatible = compatible || (req.Major > 8 && p.Arch == platform.ARM64 && rt.Arch == platform.X86_64)
+	}
+	if rt.Major < req.Major || !compatible {
+		return fmt.Errorf("此版本需要 %s Java %d 或更高版本，指定的是 %s Java %d。%s", p.Arch, req.Major, rt.Arch, rt.Major, manualJavaAdvice)
+	}
+	return nil
+}

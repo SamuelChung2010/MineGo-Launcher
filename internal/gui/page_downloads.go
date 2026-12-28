@@ -433,7 +433,7 @@ func computeStepDisplay(r TaskRow, stages []string, stageID string) stepDisplay 
 	if slices.Contains(r.Stages, stageID) {
 		return stepDisplay{State: stepDone, Status: "✓"}
 	}
-	if r.Stage != "" {
+	if r.State != "failed" && r.State != "cancelled" && r.Stage != "" {
 		curIdx := slices.Index(stages, r.Stage)
 		idx := slices.Index(stages, stageID)
 		if curIdx >= 0 && idx >= 0 && idx < curIdx {
