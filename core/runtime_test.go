@@ -3,12 +3,16 @@ package core
 import (
 	"context"
 	"errors"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/SamuelChung2010/MineGo/core/event"
+	"github.com/SamuelChung2010/MineGo/core/instance"
 	"github.com/SamuelChung2010/MineGo/core/java"
 	"github.com/SamuelChung2010/MineGo/core/meta"
+	"github.com/SamuelChung2010/MineGo/core/modloader"
 	"github.com/SamuelChung2010/MineGo/core/platform"
 	"github.com/SamuelChung2010/MineGo/core/settings"
 	"github.com/SamuelChung2010/MineGo/core/task"
@@ -140,4 +144,48 @@ func TestManualJavaRequirement(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Without Rosetta 2 an Apple silicon Mac is told what to install, before
+// anything is downloaded. Nothing else is held up.
+func TestIntegrationRosettaMissing(t *testing.T) {
+	e := newE2E(t)
+	e.settings(t)
+	missing := true
+	e.s.rosettaMissing = func(context.Context) bool { return missing }
+	e.s.platform = platform.Platform{OS: platform.MacOS, Arch: platform.ARM64}
+	putGameFile(t, e.root, "versions/1.12.2/1.12.2.json", `{"id":"1.12.2","mainClass":"Main","javaVersion":{"majorVersion":8}}`)
+	const hint = "softwareupdate --install-rosetta"
+	check := func(name string, id task.ID, refused bool) {
+		t.Helper()
+		err := e.s.tasks.Wait(t.Context(), id)
+		if got := err != nil && strings.Contains(err.Error(), hint); got != refused {
+			t.Errorf("%s: %v, want refusal %t", name, err, refused)
+		}
+	}
+	forge := InstallRequest{GameVersion: "1.12.2", Loader: modloader.Forge, LoaderVersion: "14.23.5.2864"}
+	before := e.w.requestsTotal()
+	check("install", e.s.Install("1.12.2"), true)
+	check("install Forge", e.s.InstallGame(forge), true)
+	check("launch", e.s.Launch("1.12.2"), true)
+	if n := e.w.requestsTotal() - before; n != 0 {
+		t.Errorf("%d requests before the refusal", n)
+	}
+	cleanroom := forge
+	cleanroom.Loader, cleanroom.LoaderVersion = modloader.Cleanroom, "0.7.21-alpha"
+	check("install Cleanroom", e.s.InstallGame(cleanroom), false)
+
+	// A current version is native, unless the player picks an Intel Java.
+	dir := t.TempDir()
+	putGameFile(t, dir, "release", "JAVA_VERSION=\"21.0.1\"\nOS_ARCH=\"x86_64\"\n")
+	putGameFile(t, dir, "bin/java", "fixture")
+	in := instance.Instance{ID: "intel", Name: "Intel", VersionID: e.w.release.ID, JavaPath: filepath.Join(dir, "bin/java")}
+	if err := e.s.SaveInstance(t.Context(), in); err != nil {
+		t.Fatal(err)
+	}
+	check("launch with Intel Java", e.s.Launch(in.ID), true)
+	missing = false
+	check("with Rosetta", e.s.Launch("1.12.2"), false)
+	missing, e.s.platform.Arch = true, platform.X86_64
+	check("Intel Mac", e.s.Launch("1.12.2"), false)
 }

@@ -103,6 +103,10 @@ func (s *service) Launch(id string) task.ID {
 			if err := checkManualJava(runtimeRequirement(game.version, s.platform), game.runtime); err != nil {
 				return fmt.Errorf("core: Java for %q: %w", id, err)
 			}
+			// An Intel Java may also be chosen for a version with native libraries.
+			if err := s.checkRosetta(ctx, platform.Platform{OS: s.platform.OS, Arch: game.runtime.Arch}); err != nil {
+				return err
+			}
 		}
 		// Preparation can take minutes. Recheck removal and expiry right before launch.
 		player, err := s.accounts.Player(ctx, cfg.MicrosoftID, cfg.OfflineName)
@@ -155,7 +159,7 @@ func (r *taskVersion) Resolve(ctx context.Context, id string) (*meta.ClientJSON,
 // cached files, repairs missing ones and joins all transfers before returning.
 func (s *service) prepare(h task.Handle, root, id, path string) (preparedGame, error) {
 	ctx := h.Context()
-	game, err := s.installBase(h, root, id, nil)
+	game, err := s.installBase(h, root, id, nil, false)
 	if err != nil {
 		return preparedGame{}, err
 	}
@@ -188,7 +192,9 @@ func (s *service) manualCleanroomJava(h task.Handle, req java.Requirement, path 
 	return rt, nil
 }
 
-func (s *service) installBase(h task.Handle, root, id string, layer *install.Layer) (preparedGame, error) {
+// installBase installs id and the layer on it. ownPlatform says that the layer
+// runs on another platform than id alone, as Cleanroom's native Java does.
+func (s *service) installBase(h task.Handle, root, id string, layer *install.Layer, ownPlatform bool) (preparedGame, error) {
 	if _, err := instance.VersionDir(root, id); err != nil {
 		return preparedGame{}, fmt.Errorf("core: version directory: %w", err)
 	}
@@ -206,6 +212,12 @@ func (s *service) installBase(h task.Handle, root, id string, layer *install.Lay
 			return preparedGame{}, fmt.Errorf("core: resolve %q: %w", id, err)
 		}
 		p = runtimeRequirement(v, p).Platform
+		// Object before downloading the game, not when it fails to start.
+		if !ownPlatform {
+			if err := s.checkRosetta(ctx, p); err != nil {
+				return preparedGame{}, err
+			}
+		}
 	}
 	if err := s.installer.Install(ctx, install.Request{Root: root, VersionID: id, Platform: p, Layer: layer}, h); err != nil {
 		if ctx.Err() != nil {
@@ -252,7 +264,7 @@ func (s *service) installVersion(h task.Handle, cfg settings.Settings, game stri
 		layer := &install.Layer{VersionID: id, Prepare: func(context.Context, *meta.ClientJSON) (*install.LayerPlan, error) {
 			return &install.LayerPlan{VersionJSON: data}, nil
 		}}
-		_, err = s.installBase(h, cfg.GameRoot, game, layer)
+		_, err = s.installBase(h, cfg.GameRoot, game, layer, false)
 		return err
 	}
 	provider := s.providers[loader]
@@ -319,7 +331,7 @@ func (s *service) installVersion(h task.Handle, cfg settings.Settings, game stri
 		}
 		return plan, nil
 	}
-	installed, err := s.installBase(h, cfg.GameRoot, req.GameVersion, layer)
+	installed, err := s.installBase(h, cfg.GameRoot, req.GameVersion, layer, loader == modloader.Cleanroom)
 	if err == nil && loader == modloader.Cleanroom {
 		// The layer has no processors. Prepare Java after releasing the root
 		// lock, before creating the instance. A retry reuses verified files.

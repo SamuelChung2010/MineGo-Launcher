@@ -86,6 +86,8 @@ type service struct {
 	instances  instance.Store
 	accounts   *account.Manager
 	platform   platform.Platform
+	// rosettaMissing is Deps.RosettaMissing and may be nil.
+	rosettaMissing func(context.Context) bool
 	// commands builds launch commands from a resolved version, the platform
 	// and the launch options. It is a pure function and touches no files.
 	commands launch.Builder
@@ -234,6 +236,7 @@ func newService(deps Deps) (*service, error) {
 		instances:          instanceStore,
 		accounts:           account.NewManager(accountStore, deps.Secrets, client, deps.MicrosoftClientID, clock.Now),
 		platform:           deps.Platform,
+		rosettaMissing:     deps.RosettaMissing,
 		commands:           launch.NewBuilder(),
 		runner:             versionRunner{launch.NewRunner(bus, launch.RunnerOptions{Clock: clock})},
 		launcherVersion:    version,

@@ -1,6 +1,8 @@
 package core
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -24,6 +26,17 @@ func runtimeRequirement(v *meta.ClientJSON, p platform.Platform) java.Requiremen
 		req.Platform.Emulated = true
 	}
 	return req
+}
+
+// checkRosetta refuses an Intel Java for p on an Apple silicon Mac without
+// Rosetta 2. The game would fail to start with nothing the player can act on.
+func (s *service) checkRosetta(ctx context.Context, p platform.Platform) error {
+	if s.platform.OS != platform.MacOS || s.platform.Arch != platform.ARM64 || p.Arch != platform.X86_64 ||
+		s.rosettaMissing == nil || !s.rosettaMissing(ctx) {
+		return nil
+	}
+	return errors.New("这台 Mac 还没有安装 Rosetta 2，运行 Intel 版 Java 需要它（旧版 Minecraft 只能用 Intel 版 Java）。" +
+		"请打开“终端”，运行 softwareupdate --install-rosetta，按提示装好后再试一次。")
 }
 
 // Java's Fetch sets its own batch total once. Keep the game's totals and
