@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -914,8 +915,16 @@ func (s fixtureSecrets) Delete(k string) error        { delete(s, k); return nil
 
 func seedOwner(t *testing.T, e *e2e) {
 	t.Helper()
-	const uuid = "00000000-0000-4000-8000-000000000001"
-	a := account.Account{Kind: account.Microsoft, ID: "msa:" + uuid, UUID: uuid, Name: "Alex", Verified: true, ExpiresAt: time.Now().Add(time.Hour)}
+	a := seedAccount(t, e, "00000000-0000-4000-8000-000000000001", "Alex")
+	if err := e.s.BindOffline(t.Context(), e.player, a.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// seedAccount signs in a made-up Microsoft account.
+func seedAccount(t *testing.T, e *e2e, uuid, name string) account.Account {
+	t.Helper()
+	a := account.Account{Kind: account.Microsoft, ID: "msa:" + uuid, UUID: uuid, Name: name, Verified: true, ExpiresAt: time.Now().Add(time.Hour)}
 	st, err := account.NewFileStore(filepath.Join(e.deps.Paths.Data, accountsFile))
 	if err != nil {
 		t.Fatal(err)
@@ -930,9 +939,7 @@ func seedOwner(t *testing.T, e *e2e) {
 	if err := e.deps.Secrets.Set("fixture/"+a.ID, string(raw)); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.s.BindOffline(t.Context(), e.player, a.ID); err != nil {
-		t.Fatal(err)
-	}
+	return a
 }
 
 func TestLaunchAfterOwnerRemoval(t *testing.T) {
@@ -952,6 +959,40 @@ func TestLaunchAfterOwnerRemoval(t *testing.T) {
 	if e.w.requestsTotal() != 0 {
 		t.Fatal("download began before ownership check")
 	}
+}
+
+// Another MineGo gives the name to another account while the game downloads.
+func TestLaunchAfterOwnerChange(t *testing.T) {
+	e := newE2E(t)
+	e.settings(t)
+	list, err := e.s.Accounts(t.Context())
+	if err != nil || len(list) != 2 {
+		t.Fatal("missing owner")
+	}
+	before := list[0].ID
+	after := seedAccount(t, e, "00000000-0000-4000-8000-000000000002", "Other").ID
+	other, err := newService(e.deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var once sync.Once
+	e.w.server.Config.Handler = http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		once.Do(func() {
+			if err := errors.Join(other.RemoveOffline(t.Context(), e.player, before), other.BindOffline(t.Context(), e.player, after)); err != nil {
+				t.Error(err)
+			}
+		})
+		e.w.serve(rw, r)
+	})
+	err = e.s.tasks.Wait(t.Context(), e.s.Launch(e.w.release.ID))
+	if err == nil || !strings.Contains(err.Error(), "请重新点启动") {
+		t.Fatalf("launch: %v", err)
+	}
+	// Started again, it plays with the new owner.
+	if err := e.s.tasks.Wait(t.Context(), e.s.Launch(e.w.release.ID)); err != nil {
+		t.Fatal(err)
+	}
+	e.rec.waitFor(t, "the game's exit", func(ev event.Event) bool { return ev.Kind == event.GameExited })
 }
 
 func TestMicrosoftLaunchDoesNotPublishSecrets(t *testing.T) {

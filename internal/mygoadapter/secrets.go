@@ -6,15 +6,14 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/SamuelChung2010/MineGo/core/account"
 	"github.com/egoist/mygo"
 )
 
-// Secrets shares a credential namespace between the GUI and CLI.
-func Secrets() account.SecretStore {
-	return secretStore{mygo.Secrets.Service("io.github.samuelchung2010.minego")}
-}
+// secretService is the credential namespace that the GUI and CLI share.
+const secretService = "io.github.samuelchung2010.minego"
 
 type backend interface {
 	Get(string) ([]byte, error)
@@ -24,6 +23,7 @@ type backend interface {
 
 // MyGo limits every entry to 2560 bytes, even outside Windows. Publish a
 // generation only after all chunks are present. No file fallback.
+// macOS used this format up to v0.5.0 (secrets_item.go).
 type secretStore struct{ backend backend }
 type generation struct {
 	prefix string
@@ -40,7 +40,7 @@ func (s secretStore) current(key string) (generation, error) {
 	}
 	nonce, num, ok := strings.Cut(string(b), ":")
 	n, err := strconv.Atoi(num)
-	if !ok || err != nil || n < 1 || n > 64 || len(nonce) < 26 || len(nonce) > 64 {
+	if !ok || err != nil || n < 1 || n > 64 || len(nonce) < 26 || len(nonce) > 64 || !utf8.ValidString(nonce) {
 		return generation{}, account.ErrCredentials
 	}
 	return generation{key + "/" + nonce + "/", n}, nil
@@ -54,6 +54,10 @@ func (s secretStore) Get(key string) (string, error) {
 	if g.count == 0 {
 		return "", account.ErrNotFound
 	}
+	return s.read(g)
+}
+
+func (s secretStore) read(g generation) (string, error) {
 	var value strings.Builder
 	for i := range g.count {
 		b, err := s.backend.Get(g.prefix + strconv.Itoa(i))
