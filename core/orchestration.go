@@ -125,6 +125,12 @@ func (s *service) Launch(id string) task.ID {
 		if err != nil {
 			return fmt.Errorf("core: build command for %q: %w", id, err)
 		}
+		// The game is playable in English, so this never stops a launch.
+		if wrote, err := defaultChinese(cfg.GameRoot, dir, game.version); err != nil {
+			h.Log(event.Warn, "options", "未能把游戏语言默认设为简体中文："+err.Error())
+		} else if wrote {
+			h.Log(event.Info, "options", "已把游戏语言默认设为简体中文")
+		}
 		// Start publishes game.started before returning. The runner owns the
 		// process, drains both pipes and publishes game.exited after this task ends.
 		if _, _, err := s.runner.Start(ctx, cmd, in.Name); err != nil {

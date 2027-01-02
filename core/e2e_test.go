@@ -672,8 +672,8 @@ func TestIntegrationFakeMojang(t *testing.T) {
 		}
 		for _, osName := range []platform.OS{platform.Windows, platform.Linux, platform.MacOS} {
 			files := v.files(platform.Platform{OS: osName, Arch: platform.X86_64})
-			if len(files) != 7 {
-				t.Errorf("%s on %s: %d files, want 7", v.ID, osName, len(files))
+			if len(files) != 8 {
+				t.Errorf("%s on %s: %d files, want 8", v.ID, osName, len(files))
 			}
 			for _, f := range files {
 				get(f)
