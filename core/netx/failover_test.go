@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"slices"
 	"strings"
@@ -102,7 +103,7 @@ func TestFailover(t *testing.T) {
 						time.Sleep(failoverPause)
 						continue
 					}
-					ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+					ctx, cancel := context.WithTimeout(t.Context(), 31*time.Second)
 					_ = fetch(ctx, &http.Client{Transport: f.Transport(step)}, mirror)
 					cancel()
 				}
@@ -198,6 +199,10 @@ func TestFailoverCallerDeadline(t *testing.T) {
 	moving := func(r *http.Request) (*http.Response, error) {
 		return respond(r, 200, tricklingBody{r.Context()}), nil
 	}
+	paused := func(r *http.Request) (*http.Response, error) {
+		time.Sleep(time.Second / 2)
+		return respond(r, 200, &silentBody{ctx: r.Context(), text: "{"}), nil
+	}
 	for _, tc := range []struct {
 		name     string
 		trip     tripFunc
@@ -206,6 +211,7 @@ func TestFailoverCallerDeadline(t *testing.T) {
 	}{
 		{"moving data", moving, 29 * time.Second, false},
 		{"impatient caller", silent, 28 * time.Second, false},
+		{"body paused for less than 30 s", paused, 30 * time.Second, false},
 		{"silent host", silent, 30 * time.Second, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -234,7 +240,7 @@ func TestFailoverHead(t *testing.T) {
 			return respond(r, 200, &silentBody{ctx: r.Context()}), nil
 		}))
 		late := f.Transport(tripFunc(func(r *http.Request) (*http.Response, error) {
-			time.Sleep(failoverQuiet + time.Second/2)
+			time.Sleep(failoverSilence - time.Second/2)
 			return respond(r, 200, http.NoBody), nil
 		}))
 		_ = fetch(t.Context(), &http.Client{Transport: stall}, "https://mirror.test/a")
@@ -249,6 +255,49 @@ func TestFailoverHead(t *testing.T) {
 		_ = fetch(t.Context(), &http.Client{Transport: stall}, "https://mirror.test/a")
 		if f.Down("mirror.test") {
 			t.Error("the HEAD response did not end the run of timeouts")
+		}
+	})
+}
+
+// http.Transport's own timeout matches context.DeadlineExceeded although the
+// caller set no deadline. It counts, however short it is.
+func TestFailoverHeaderTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := NewFailover(nil)
+		client, server := net.Pipe()
+		defer server.Close()
+		go io.Copy(io.Discard, server)
+		next := &http.Transport{
+			ResponseHeaderTimeout: 10 * time.Second,
+			DialContext:           func(context.Context, string, string) (net.Conn, error) { return client, nil },
+		}
+		start := time.Now()
+		err := fetch(t.Context(), &http.Client{Transport: f.Transport(next)}, "http://mirror.test/a")
+		if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != 10*time.Second {
+			t.Fatalf("%v after %v", err, time.Since(start))
+		}
+		if !f.Down("mirror.test") {
+			t.Error("the header timeout was not counted")
+		}
+	})
+}
+
+// A request that is merely late must not divert others while it runs.
+func TestFailoverLateAnswer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := NewFailover(nil)
+		c := &http.Client{Transport: f.Transport(tripFunc(func(r *http.Request) (*http.Response, error) {
+			time.Sleep(failoverSilence - time.Second/2)
+			return respond(r, 200, io.NopCloser(strings.NewReader("{}"))), nil
+		}))}
+		done := make(chan error, 1)
+		go func() { done <- fetch(t.Context(), c, "https://mirror.test/a") }()
+		time.Sleep(failoverSilence - time.Second/4*3)
+		if f.Down("mirror.test") {
+			t.Error("counted before the request ended")
+		}
+		if err := <-done; err != nil || f.Down("mirror.test") {
+			t.Errorf("late answer: %v, down %t", err, f.Down("mirror.test"))
 		}
 	})
 }

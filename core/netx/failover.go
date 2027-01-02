@@ -14,11 +14,10 @@ import (
 )
 
 const (
-	// failoverQuiet is the silence that counts against a host. Counting it
-	// while it lasts leaves no doubt why a request ended: a caller's deadline
-	// or cancellation says nothing by itself. It is the 30 s that callers, the
-	// download engine and http.Transport wait, less a margin to come first.
-	failoverQuiet = 29 * time.Second
+	// failoverNoAnswer is the wait for response headers after which even a
+	// caller's own deadline counts against the host. Callers allow 30 s from a
+	// moment before the request starts, so theirs can come before the client's.
+	failoverNoAnswer = 29 * time.Second
 	// failoverSilence is how long a response body may stay silent. It equals
 	// NewClient's default wait for response headers.
 	failoverSilence = 30 * time.Second
@@ -157,11 +156,12 @@ func (t failoverTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		strikes = failoverStrikes
 	}
 	ctx, cancel := context.WithCancelCause(r.Context())
-	quiet := time.AfterFunc(failoverQuiet, func() { t.f.timedOut(host, strikes) })
+	start := time.Now()
 	resp, err := t.next.RoundTrip(r.WithContext(ctx))
-	counted := !quiet.Stop()
 	if err != nil {
-		if !counted && gaveUp(ctx, err) {
+		// Judge only a request that is over: until then it may still succeed.
+		silent, expired := timeout(ctx, err)
+		if silent || expired && time.Since(start) >= failoverNoAnswer {
 			t.f.timedOut(host, strikes)
 		}
 		cancel(nil)
@@ -183,15 +183,24 @@ func (t failoverTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
-// gaveUp reports whether a limit shorter than failoverQuiet ended a silent
-// request: the dialer's, or the download engine's, which cancels with a
-// timeout as the cause. The caller's own deadline is not one.
-func gaveUp(ctx context.Context, err error) bool {
-	if cause := context.Cause(ctx); cause != nil {
+// timeout tells why a request failed with err: silent is a limit on waiting
+// for the host, such as the dialer's, http.Transport's or the download
+// engine's, which cancels with a timeout as the cause. expired is the caller's
+// own deadline, which by itself says nothing about the host. Network timeouts
+// match context.DeadlineExceeded too, so the context has to tell them apart.
+func timeout(ctx context.Context, err error) (silent, expired bool) {
+	cause := context.Cause(ctx)
+	if deadline, ok := ctx.Deadline(); cause == nil && ok && !time.Now().Before(deadline) {
+		cause = context.DeadlineExceeded // The dialer can notice it first.
+	}
+	if errors.Is(cause, context.DeadlineExceeded) {
+		return false, true
+	}
+	if cause != nil {
 		err = cause
 	}
 	var ne net.Error
-	return !errors.Is(err, context.DeadlineExceeded) && errors.As(err, &ne) && ne.Timeout()
+	return errors.As(err, &ne) && ne.Timeout(), false
 }
 
 type failoverBody struct {
@@ -201,21 +210,19 @@ type failoverBody struct {
 	ctx     context.Context
 	cancel  context.CancelCauseFunc
 	success bool // reading to the end completes a transfer
-	counted sync.Once
+	counted bool
 }
 
 func (b *failoverBody) Read(p []byte) (int, error) {
-	count := func() { b.counted.Do(func() { b.f.timedOut(b.host, 1) }) }
-	quiet := time.AfterFunc(failoverQuiet, count)
 	silent := time.AfterFunc(failoverSilence, func() { b.cancel(silentError{}) })
 	n, err := b.ReadCloser.Read(p)
-	quiet.Stop()
 	silent.Stop()
 	if err == io.EOF && b.success {
 		b.f.answered(b.host)
 	} else if err != nil && err != io.EOF {
-		if gaveUp(b.ctx, err) {
-			count()
+		if silent, _ := timeout(b.ctx, err); silent && !b.counted {
+			b.counted = true
+			b.f.timedOut(b.host, 1)
 		}
 		if errors.Is(context.Cause(b.ctx), silentError{}) {
 			err = silentError{}
