@@ -81,6 +81,28 @@ func TestRealKeychain(t *testing.T) {
 			t.Fatalf("modified %v ago, %v", d, err)
 		}
 	}
+	// Once the last change is old enough, a second look needs no reading.
+	before, err := c.Modified("k" + itemSuffix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(30 * time.Second); len(s.cache) == 0; time.Sleep(200 * time.Millisecond) {
+		if _, err := s.Get("k"); err != nil || time.Now().After(end) {
+			t.Fatalf("nothing remembered: %v", err)
+		}
+	}
+	if _, ok := s.cached("k"); !ok {
+		t.Error("an unchanged item is read again")
+	}
+	if err := c.Set("k"+itemSuffix, encodeItem("", "elsewhere")); err != nil {
+		t.Fatal(err)
+	}
+	if after, err := c.Modified("k" + itemSuffix); err != nil || !after.After(before) {
+		t.Errorf("modified %v, then %v, %v", before, after, err)
+	}
+	if got, err := s.Get("k"); err != nil || got != "elsewhere" {
+		t.Errorf("after a change elsewhere: %q, %v", got, err)
+	}
 	if _, err := m.Get("k"); !errors.Is(err, mygo.ErrSecretNotFound) {
 		t.Errorf("the old format is left: %v", err)
 	}

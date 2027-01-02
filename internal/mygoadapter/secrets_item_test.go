@@ -151,8 +151,9 @@ func TestItemStoreKeepsOneItem(t *testing.T) {
 		if err := s.Set(testKey, ""); err == nil {
 			t.Error("stored an empty secret")
 		}
-		if err := s.Delete(testKey); err != nil || len(k.items) != 0 {
-			t.Errorf("Delete: %v, %d items left", err, len(k.items))
+		k.reads = 0
+		if err := s.Delete(testKey); err != nil || len(k.items) != 0 || k.reads != 0 {
+			t.Errorf("Delete: %v, %d items left, %d read", err, len(k.items), k.reads)
 		}
 		if _, err := s.Get(testKey); !errors.Is(err, account.ErrNotFound) {
 			t.Errorf("after Delete: %v", err)
@@ -200,6 +201,24 @@ func TestItemStoreTakesTheOldFormatOver(t *testing.T) {
 			if len(k.items) != 1 {
 				t.Errorf("step %d: %d items left", step, len(k.items))
 			}
+		}
+
+		// The new record cannot be read back.
+		k = &fakeKeychain{process: make(chan struct{}, 1), items: maps.Clone(old.items)}
+		k.fail = func(op, key string) error {
+			if op == "get" && key == testKey+itemSuffix {
+				return errors.New("refused")
+			}
+			return nil
+		}
+		k.want(t, k.open(), testKey, fakeSession("old"))
+		if _, ok := k.items[testKey]; !ok {
+			t.Error("removed the old login without reading the copy")
+		}
+		k.fail = nil
+		k.want(t, k.open(), testKey, fakeSession("old"))
+		if len(k.items) != 1 {
+			t.Errorf("%d items left", len(k.items))
 		}
 
 		// What was stored is not what was written.

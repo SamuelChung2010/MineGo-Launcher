@@ -192,6 +192,11 @@ func (s *itemStore) Delete(key string) error {
 		return err
 	}
 	defer unlock()
+	// Usually there is only the record. It goes unread: reading may ask for
+	// the password, and a refusal must not keep a login that has to go.
+	if _, err := s.items.Modified(key); errors.Is(err, mygo.ErrSecretNotFound) {
+		return s.items.Delete(key + itemSuffix)
+	}
 	st, err := s.state(key)
 	if err != nil {
 		return err
