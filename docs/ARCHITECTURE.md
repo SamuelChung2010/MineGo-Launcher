@@ -54,6 +54,7 @@ cmd/minego-cli（无界面命令行，供集成测试与实机验收）      too
 | `core/install` | 安装：计划→差异→下载→后处理（natives、旧版资源、标记） | A6、B4、B5、C5、C10 | 契约已定义 |
 | `core/java` | Java 发现、提供者链（Mojang→Temurin）、选择 | B10、B11、C3 | 契约已定义 |
 | `core/launch` | 纯函数命令构建、进程管理、日志流、脱敏 | A3、A4、A16、B14、C6 | 契约已定义 |
+| `core/crash` | 崩溃原因分析（纯函数）、日志截取与脱敏；会话记录与导出在 `core/crash_session.go` | 新写 | **已实现+测试**（#165） |
 | `core/account` | 微软设备代码登录、Java 版所有权验证、受限离线账户与凭据存储 | A4、B9、C4 | 见 §5.5 |
 | `core/instance` | 实例（版本隔离、每实例设置）、launcher_profiles.json 兼容 | A9、C11 | 契约已定义 |
 | `core/settings` | 全局设置与存储 | 新写 | 契约已定义 |
