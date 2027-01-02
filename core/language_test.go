@@ -14,6 +14,7 @@ import (
 	"github.com/SamuelChung2010/MineGo/core/instance"
 	"github.com/SamuelChung2010/MineGo/core/launch"
 	"github.com/SamuelChung2010/MineGo/core/meta"
+	"github.com/SamuelChung2010/MineGo/core/task"
 )
 
 // langVersion installs what chineseCode reads: an asset index with the given
@@ -65,9 +66,11 @@ func TestChineseCode(t *testing.T) {
 	t.Run("inherited jar", func(t *testing.T) {
 		root := t.TempDir()
 		v := langVersion(t, root, nil, []string{"lang/zh_CN.lang"})
-		v.ID, v.InheritsFrom, v.Jar = "modded", "v", "v"
-		if got, err := chineseCode(root, v); err != nil || got != "zh_CN" {
-			t.Errorf("chineseCode = %q, %v", got, err)
+		for _, parent := range []string{"v", ""} { // flattened profiles name no parent
+			v.ID, v.InheritsFrom, v.Jar = "modded", parent, "v"
+			if got, err := chineseCode(root, v); err != nil || got != "zh_CN" {
+				t.Errorf("parent %q: chineseCode = %q, %v", parent, got, err)
+			}
 		}
 	})
 	t.Run("unknown", func(t *testing.T) {
@@ -97,6 +100,9 @@ func TestDefaultChinese(t *testing.T) {
 		{"English chosen", files{"options.txt": "fov:0.5\nlang:en_us\n"}, nil},
 		{"old spelling", files{"options.txt": "lang:zh_CN\n"}, nil},
 		{"empty language", files{"options.txt": "lang:\n"}, nil},
+		{"CR", files{"options.txt": "fov:1\rlang:en_us\r"}, nil},
+		{"CR and empty language", files{"options.txt": "fov:1\rlang:\r"}, nil},
+		{"CR without language", files{"options.txt": "fov:1\r"}, files{"options.txt": "fov:1\rlang:zh_cn\n"}},
 		{"BOM", files{"options.txt": "\ufefflang:ja_jp\n"}, nil},
 		{"pack language", files{yosbr: "lang:ja_jp\n"}, nil},
 		{"pack without language", files{yosbr: "fov:1\n"}, files{yosbr: "fov:1\nlang:zh_cn\n"}},
@@ -215,14 +221,38 @@ func TestDefaultChineseLeavesUnsafeTargets(t *testing.T) {
 		}
 		root, _, v := setup(t)
 		name := filepath.Join(root, "options.txt")
-		if err := os.WriteFile(name, nil, 0o600); err != nil {
+		for _, mode := range []fs.FileMode{0o600, 0o666} { // a usual umask clears bits of the second
+			if err := os.WriteFile(name, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(name, mode); err != nil {
+				t.Fatal(err)
+			}
+			if wrote, err := defaultChinese(root, root, v); err != nil || !wrote {
+				t.Fatalf("defaultChinese = %v, %v", wrote, err)
+			}
+			if info, err := os.Stat(name); err != nil || info.Mode().Perm() != mode {
+				t.Errorf("mode = %v, %v; want %v", info.Mode(), err, mode)
+			}
+		}
+	})
+	t.Run("changed meanwhile", func(t *testing.T) {
+		root, _, _ := setup(t)
+		dir, err := os.OpenRoot(root)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if wrote, err := defaultChinese(root, root, v); err != nil || !wrote {
-			t.Fatalf("defaultChinese = %v, %v", wrote, err)
+		defer dir.Close()
+		// The game saved after the read, where there was no file or another one.
+		putGameFile(t, root, "options.txt", "lang:en_us\n")
+		for _, old := range []options{{}, {data: []byte("fov:1\n"), mode: 0o644}} {
+			if err := replaceOptions(dir, "options.txt", old, []byte("lang:zh_cn\n")); err == nil {
+				t.Errorf("replaced a file that is no longer %q", old.data)
+			}
 		}
-		if info, err := os.Stat(name); err != nil || info.Mode().Perm() != 0o600 {
-			t.Errorf("mode = %v, %v", info.Mode(), err)
+		checkGameFile(t, root, "options.txt", "lang:en_us\n")
+		if entries, err := os.ReadDir(root); err != nil || len(entries) != 3 { // assets, options.txt, versions
+			t.Errorf("left %v, %v", entries, err)
 		}
 	})
 }
@@ -248,19 +278,19 @@ func TestIntegrationLaunchDefaultsToChinese(t *testing.T) {
 	if err := e.s.SaveInstance(t.Context(), in); err != nil {
 		t.Fatal(err)
 	}
-	exits := 0
+	played := make(map[string]bool)
 	play := func() {
 		t.Helper()
 		if err := e.s.tasks.Wait(t.Context(), e.s.Launch(in.ID)); err != nil {
 			t.Fatal(err)
 		}
-		exits++
-		n := 0
+		evs := e.rec.waitFor(t, "the game's start", func(ev event.Event) bool {
+			return ev.Kind == event.GameStarted && !played[ev.TaskID]
+		})
+		session := evs[len(evs)-1].TaskID
+		played[session] = true
 		e.rec.waitFor(t, "the game's exit", func(ev event.Event) bool {
-			if ev.Kind == event.GameExited {
-				n++
-			}
-			return n == exits
+			return ev.Kind == event.GameExited && ev.TaskID == session
 		})
 	}
 	play()
@@ -279,4 +309,31 @@ func TestIntegrationLaunchDefaultsToChinese(t *testing.T) {
 	}
 	putGameFile(t, e.root, filepath.Join(dir, "options.txt", "keep"), "")
 	play()
+}
+
+// Instances that share a directory and start together agree on one language.
+func TestIntegrationSharedDirectoryLaunches(t *testing.T) {
+	e := newE2E(t)
+	e.settings(t)
+	if err := e.s.tasks.Wait(t.Context(), e.s.Install(e.w.release.ID)); err != nil {
+		t.Fatal(err)
+	}
+	putGameFile(t, e.root, "options.txt", "fov:1\n")
+	var ids []task.ID
+	for range 4 {
+		ids = append(ids, e.s.Launch(e.w.release.ID))
+	}
+	sessions := make(map[string]bool)
+	for _, id := range ids {
+		if err := e.s.tasks.Wait(t.Context(), id); err != nil {
+			t.Error(err)
+		}
+	}
+	e.rec.waitFor(t, "all exits", func(ev event.Event) bool {
+		if ev.Kind == event.GameExited {
+			sessions[ev.TaskID] = true
+		}
+		return len(sessions) == len(ids)
+	})
+	checkGameFile(t, e.root, "options.txt", "fov:1\nlang:zh_cn\n")
 }

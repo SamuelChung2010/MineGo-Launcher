@@ -82,10 +82,12 @@ type service struct {
 	installer  install.Installer
 	providers  map[modloader.Kind]modloader.Provider
 	instanceMu sync.Mutex
-	settings   settings.Store
-	instances  instance.Store
-	accounts   *account.Manager
-	platform   platform.Platform
+	// optionsMu serializes defaultChinese: launches can share a directory.
+	optionsMu sync.Mutex
+	settings  settings.Store
+	instances instance.Store
+	accounts  *account.Manager
+	platform  platform.Platform
 	// rosettaMissing is Deps.RosettaMissing and may be nil.
 	rosettaMissing func(context.Context) bool
 	// commands builds launch commands from a resolved version, the platform

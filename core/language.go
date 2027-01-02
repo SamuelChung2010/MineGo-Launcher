@@ -3,6 +3,7 @@ package core
 import (
 	"archive/zip"
 	"bytes"
+	"cmp"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -23,15 +24,14 @@ const (
 	maxLangAssetsBytes = 32 << 20
 )
 
-// packDefaults are where the mods Your Options Shall Be Respected (YOSBR) and
-// Default Options keep a modpack's own options.txt. Both apply it only while
-// the game directory has none, so creating one would discard the pack's
-// settings.
-var packDefaults = [...]string{"config/yosbr/" + optionsFile, "config/defaultoptions/" + optionsFile}
-
 // defaultChinese makes Simplified Chinese the language of a game that has
 // none set yet. It adds one line to options.txt and never changes a language
 // that the player or a modpack chose. It reports whether it wrote anything.
+// Instances can share a game directory, so calls must not overlap.
+//
+// The mods Your Options Shall Be Respected (YOSBR) and Default Options apply
+// a modpack's own options.txt only while the game directory has none. Creating
+// one would discard the pack's settings, so the line goes into their copy.
 func defaultChinese(gameRoot, gameDir string, v *meta.ClientJSON) (bool, error) {
 	dir, err := openGameDir(gameRoot, gameDir)
 	if err != nil {
@@ -40,7 +40,7 @@ func defaultChinese(gameRoot, gameDir string, v *meta.ClientJSON) (bool, error) 
 	defer dir.Close()
 	name := optionsFile
 	old, err := readOptions(dir, name)
-	for _, p := range packDefaults {
+	for _, p := range []string{"config/yosbr/" + optionsFile, "config/defaultoptions/" + optionsFile} {
 		if !errors.Is(err, fs.ErrNotExist) {
 			break
 		}
@@ -58,7 +58,7 @@ func defaultChinese(gameRoot, gameDir string, v *meta.ClientJSON) (bool, error) 
 	if err != nil || code == "" {
 		return false, err
 	}
-	if err := replaceOptions(dir, name, addLanguage(old.data, code), old.mode); err != nil {
+	if err := replaceOptions(dir, name, old, addLanguage(old.data, code)); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -115,7 +115,8 @@ func readLimited(r io.Reader, limit int64) ([]byte, error) {
 
 func hasLanguage(data []byte) bool {
 	data = bytes.TrimPrefix(data, []byte("\ufeff"))
-	for line := range bytes.Lines(data) {
+	// Java ends a line at CR, LF or both.
+	for line := range bytes.FieldsFuncSeq(data, func(r rune) bool { return r == '\r' || r == '\n' }) {
 		if bytes.HasPrefix(line, []byte("lang:")) {
 			return true
 		}
@@ -131,13 +132,16 @@ func addLanguage(data []byte, code string) []byte {
 		eol = "\r\n"
 	}
 	out := bytes.Clone(data)
-	if len(out) > 0 && out[len(out)-1] != '\n' {
+	if len(out) > 0 && !bytes.ContainsAny(out[len(out)-1:], "\r\n") {
 		out = append(out, eol...)
 	}
 	return append(out, "lang:"+code+eol...)
 }
 
-func replaceOptions(dir *os.Root, name string, data []byte, mode fs.FileMode) (err error) {
+// replaceOptions replaces old, the current content of name, with data. It
+// gives up when a running game saved its settings meanwhile.
+func replaceOptions(dir *os.Root, name string, old options, data []byte) (err error) {
+	mode := old.mode
 	if mode == 0 {
 		mode = 0o644
 	} else if mode&0o200 == 0 {
@@ -154,11 +158,24 @@ func replaceOptions(dir *os.Root, name string, data []byte, mode fs.FileMode) (e
 		}
 	}()
 	_, err = f.Write(data)
+	if err == nil && old.mode != 0 {
+		err = f.Chmod(mode) // the umask applied to OpenFile
+	}
 	if err == nil {
 		err = f.Sync()
 	}
 	if err = errors.Join(err, f.Close()); err != nil {
 		return err
+	}
+	now, err := readOptions(dir, name)
+	if errors.Is(err, fs.ErrNotExist) && old.mode == 0 {
+		err = nil
+	}
+	if err != nil {
+		return err
+	}
+	if now.mode != old.mode || !bytes.Equal(now.data, old.data) {
+		return fmt.Errorf("%s changed meanwhile", name)
 	}
 	return dir.Rename(tmp, name)
 }
@@ -200,10 +217,7 @@ func chineseCode(gameRoot string, v *meta.ClientJSON) (string, error) {
 		return "zh_CN", nil
 	}
 
-	jar := v.ID
-	if v.InheritsFrom != "" && v.Jar != "" {
-		jar = v.Jar
-	}
+	jar := cmp.Or(v.Jar, v.ID) // as on the class path
 	z, err := zip.OpenReader(filepath.Join(gameRoot, "versions", jar, jar+".jar"))
 	if err != nil {
 		return "", fmt.Errorf("read client jar: %w", err)
