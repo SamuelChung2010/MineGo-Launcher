@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/SamuelChung2010/MineGo/core/account"
 	"github.com/egoist/mygo"
@@ -39,7 +40,7 @@ func (s secretStore) current(key string) (generation, error) {
 	}
 	nonce, num, ok := strings.Cut(string(b), ":")
 	n, err := strconv.Atoi(num)
-	if !ok || err != nil || n < 1 || n > 64 || len(nonce) < 26 || len(nonce) > 64 {
+	if !ok || err != nil || n < 1 || n > 64 || len(nonce) < 26 || len(nonce) > 64 || !utf8.ValidString(nonce) {
 		return generation{}, account.ErrCredentials
 	}
 	return generation{key + "/" + nonce + "/", n}, nil

@@ -36,6 +36,13 @@ func TestKeychainQuery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Neither gets as far as the keychain.
+	if _, err := (keychain{}).Modified("\xff"); !errors.Is(err, errKey) {
+		t.Errorf("Modified: %v", err)
+	}
+	if err := (keychain{}).Add("\xff", []byte("fake")); !errors.Is(err, errKey) {
+		t.Errorf("Add: %v", err)
+	}
 	if got := cfTime(0.5); !got.Equal(time.Date(2001, 1, 1, 0, 0, 0, 5e8, time.UTC)) {
 		t.Errorf("cfTime = %v", got)
 	}
@@ -177,8 +184,15 @@ func TestRealKeychainPlantedItem(t *testing.T) {
 	if got, err := read(); err != nil || strings.TrimSpace(got) != planted {
 		t.Fatalf("another program reads %q, %v", got, err)
 	}
-	if err := s.Set("k", "fake login"); err != nil {
-		t.Fatal(err)
+	set := make(chan error, 1)
+	go func() { set <- s.Set("k", "fake login") }()
+	select {
+	case err := <-set:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Minute):
+		panic("replacing the item waits for a password")
 	}
 	if got, err := s.Get("k"); err != nil || got != "fake login" {
 		t.Fatalf("Get = %q, %v", got, err)

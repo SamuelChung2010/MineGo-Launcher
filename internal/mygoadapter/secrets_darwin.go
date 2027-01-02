@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"sync"
 	"time"
+	"unicode/utf8"
 	"unsafe"
 
 	"github.com/SamuelChung2010/MineGo/core/account"
@@ -180,9 +181,15 @@ func status(op string, s int32) error {
 	return fmt.Errorf("keychain: %s failed (OSStatus %d)", op, s)
 }
 
+// errKey is for a name that cannot be a CFString, which would be NULL.
+var errKey = errors.New("keychain: invalid name")
+
 // Add makes the item. Without an access object the keychain lets only the
 // program that makes an item read it without asking.
 func (c keychain) Add(key string, value []byte) error {
+	if !utf8.ValidString(key) {
+		return errKey
+	}
 	return call(func(k *securityAPI) error {
 		data, wipe := k.secret(value)
 		defer wipe()
@@ -196,6 +203,9 @@ func (c keychain) Add(key string, value []byte) error {
 
 // Modified reads the item's attributes, which the keychain does not protect.
 func (c keychain) Modified(key string) (t time.Time, err error) {
+	if !utf8.ValidString(key) {
+		return t, errKey
+	}
 	err = call(func(k *securityAPI) error {
 		query := k.query(c.service, key, [2]uintptr{k.returnAttributes, k.cfTrue}, [2]uintptr{k.authUI, k.authUIFail})
 		defer k.release(query)

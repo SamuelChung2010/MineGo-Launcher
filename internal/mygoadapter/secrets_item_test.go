@@ -218,25 +218,25 @@ func TestItemStoreNeverWritesIntoAnItem(t *testing.T) {
 	})
 }
 
-// A new login that cannot be stored leaves the last one.
+// A refreshed login that cannot be stored leaves the last one.
 func TestItemStoreRestores(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		for i := range 4 {
-			remembered, refuse := i%2 == 0, []string{"add", "get"}[i/2] // not made, or not readable
+		for _, tc := range []struct {
+			refuse string // not made, or not readable
+			times  int
+		}{{"add", 1}, {"get", 1}, {"get", 100}} {
 			k := newFakeKeychain()
 			if err := k.open().Set(testKey, fakeSession("last")); err != nil {
 				t.Fatal(err)
 			}
 			time.Sleep(time.Minute)
 			s := k.open()
-			if remembered {
-				k.want(t, s, testKey, fakeSession("last"))
-			}
-			added, failed := false, false
+			k.want(t, s, testKey, fakeSession("last"))
+			added, failed := false, 0
 			k.fail = func(op, _ string) error {
 				added = added || op == "add"
-				if added && op == refuse && !failed {
-					failed = true
+				if added && op == tc.refuse && failed < tc.times {
+					failed++
 					return errors.New("refused")
 				}
 				return nil
@@ -244,11 +244,27 @@ func TestItemStoreRestores(t *testing.T) {
 			if err := s.Set(testKey, fakeSession("next")); err == nil {
 				t.Error("no error")
 			}
+			k.fail = nil
 			k.want(t, s, testKey, fakeSession("last"))
 			if err := s.Set(testKey, fakeSession("next")); err != nil {
 				t.Fatal(err)
 			}
 			k.want(t, k.open(), testKey, fakeSession("next"))
+		}
+
+		// Signing in again does not ask for the login that it replaces.
+		k := newFakeKeychain()
+		if err := k.open().Set(testKey, "last"); err != nil {
+			t.Fatal(err)
+		}
+		k.fail = func(op, key string) error {
+			if op == "get" && string(k.items[key].value) == string(encodeItem("last")) {
+				t.Error("read the login that is replaced")
+			}
+			return nil
+		}
+		if err := k.open().Set(testKey, "next"); err != nil {
+			t.Fatal(err)
 		}
 	})
 }
@@ -808,6 +824,18 @@ func TestItemStoreFailedFirstSet(t *testing.T) {
 		}
 		k.want(t, k.open(), testKey, "a")
 	})
+}
+
+func TestItemStoreDamagedIndex(t *testing.T) {
+	k := newFakeKeychain()
+	k.items[testKey] = fakeItem{value: []byte(strings.Repeat("\xff", 26) + ":2")}
+	s := k.open()
+	if _, err := s.Get(testKey); !errors.Is(err, account.ErrCredentials) {
+		t.Errorf("Get: %v", err)
+	}
+	if err := s.Set(testKey, "a"); !errors.Is(err, account.ErrCredentials) {
+		t.Errorf("Set: %v", err)
+	}
 }
 
 func TestItemEncoding(t *testing.T) {

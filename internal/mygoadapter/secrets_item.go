@@ -137,7 +137,10 @@ func (s *itemStore) replace(name, value, last string) error {
 	}
 	err := s.add(name, value)
 	if err != nil && last != "" {
-		_ = s.add(name, last)
+		// Unchecked: whatever is there is better than nothing.
+		raw := encodeItem(last)
+		defer clear(raw)
+		_ = s.items.Add(name, raw)
 	}
 	return err
 }
@@ -169,23 +172,18 @@ func (s *itemStore) Set(key, value string) error {
 		return err
 	}
 	defer unlock()
-	last, known := s.cached(key)
+	// To put back if the new item fails. Not read for that, which may ask for
+	// the password: a refresh has just read it.
+	last, _ := s.cached(key)
 	s.forget(key)
 	g, err := s.old.current(key)
 	if err != nil {
 		return err
 	}
-	name := key + itemSuffix
-	if g.count == 0 && !known {
-		last, err = s.item(name)
-		if err != nil && !errors.Is(err, account.ErrNotFound) && !errors.Is(err, account.ErrCredentials) {
-			return err
-		}
-	}
 	if g.count > 0 {
 		last = "" // in the old format, which stays until the new item is there
 	}
-	if err := s.replace(name, value, last); err != nil {
+	if err := s.replace(key+itemSuffix, value, last); err != nil {
 		return err
 	}
 	if g.count > 0 {
@@ -198,8 +196,8 @@ func (s *itemStore) Set(key, value string) error {
 }
 
 // Delete removes the record first: it does not count if there is an old format,
-// and would come back in its place. It reads no secret: that may ask for the
-// password, and a refusal must not keep a login that has to go.
+// and would come back in its place. It does not read the record: that may
+// ask for the password, and a refusal must not keep a login that has to go.
 func (s *itemStore) Delete(key string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
