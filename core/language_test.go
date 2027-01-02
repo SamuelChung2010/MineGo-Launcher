@@ -102,7 +102,7 @@ func TestDefaultChinese(t *testing.T) {
 		{"empty language", files{"options.txt": "lang:\n"}, nil},
 		{"CR", files{"options.txt": "fov:1\rlang:en_us\r"}, nil},
 		{"CR and empty language", files{"options.txt": "fov:1\rlang:\r"}, nil},
-		{"CR without language", files{"options.txt": "fov:1\r"}, files{"options.txt": "fov:1\rlang:zh_cn\n"}},
+		{"CR without language", files{"options.txt": "fov:1\r"}, files{"options.txt": "fov:1\rlang:zh_cn\r"}},
 		{"BOM", files{"options.txt": "\ufefflang:ja_jp\n"}, nil},
 		{"pack language", files{yosbr: "lang:ja_jp\n"}, nil},
 		{"pack without language", files{yosbr: "fov:1\n"}, files{yosbr: "fov:1\nlang:zh_cn\n"}},
@@ -234,25 +234,6 @@ func TestDefaultChineseLeavesUnsafeTargets(t *testing.T) {
 			if info, err := os.Stat(name); err != nil || info.Mode().Perm() != mode {
 				t.Errorf("mode = %v, %v; want %v", info.Mode(), err, mode)
 			}
-		}
-	})
-	t.Run("changed meanwhile", func(t *testing.T) {
-		root, _, _ := setup(t)
-		dir, err := os.OpenRoot(root)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer dir.Close()
-		// The game saved after the read, where there was no file or another one.
-		putGameFile(t, root, "options.txt", "lang:en_us\n")
-		for _, old := range []options{{}, {data: []byte("fov:1\n"), mode: 0o644}} {
-			if err := replaceOptions(dir, "options.txt", old, []byte("lang:zh_cn\n")); err == nil {
-				t.Errorf("replaced a file that is no longer %q", old.data)
-			}
-		}
-		checkGameFile(t, root, "options.txt", "lang:en_us\n")
-		if entries, err := os.ReadDir(root); err != nil || len(entries) != 3 { // assets, options.txt, versions
-			t.Errorf("left %v, %v", entries, err)
 		}
 	})
 }

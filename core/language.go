@@ -4,14 +4,12 @@ import (
 	"archive/zip"
 	"bytes"
 	"cmp"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 
 	"github.com/SamuelChung2010/MineGo/core/meta"
@@ -38,30 +36,68 @@ func defaultChinese(gameRoot, gameDir string, v *meta.ClientJSON) (bool, error) 
 		return false, err
 	}
 	defer dir.Close()
-	name := optionsFile
-	old, err := readOptions(dir, name)
-	for _, p := range []string{"config/yosbr/" + optionsFile, "config/defaultoptions/" + optionsFile} {
-		if !errors.Is(err, fs.ErrNotExist) {
-			break
+	for _, name := range []string{optionsFile, "config/yosbr/" + optionsFile, "config/defaultoptions/" + optionsFile} {
+		info, err := dir.Lstat(name)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
 		}
-		if old, err = readOptions(dir, p); err == nil {
-			name = p
+		if err != nil {
+			return false, err
 		}
+		// A linked options.txt is shared with something else on purpose.
+		if !info.Mode().IsRegular() {
+			return false, fmt.Errorf("%s is not a regular file", name)
+		}
+		return addLanguage(dir, name, gameRoot, v)
 	}
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	code, err := chineseCode(gameRoot, v)
+	if err != nil || code == "" {
 		return false, err
 	}
-	if hasLanguage(old.data) {
+	// O_EXCL: a game that saves its settings first wins.
+	f, err := dir.OpenFile(optionsFile, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return false, err
+	}
+	_, err = f.WriteString("lang:" + code + "\n")
+	err = errors.Join(err, f.Close())
+	return err == nil, err
+}
+
+// addLanguage appends the setting to an existing file in a single write.
+// Replacing the file instead could undo what a running game saves at that
+// moment, and would lose the file's owner and access rights.
+func addLanguage(dir *os.Root, name, gameRoot string, v *meta.ClientJSON) (bool, error) {
+	f, err := dir.Open(name)
+	if err != nil {
+		return false, err
+	}
+	data, err := readLimited(f, maxOptionsBytes)
+	f.Close()
+	if err != nil {
+		return false, fmt.Errorf("read %s: %w", name, err)
+	}
+	if hasLanguage(data) {
 		return false, nil
 	}
 	code, err := chineseCode(gameRoot, v)
 	if err != nil || code == "" {
 		return false, err
 	}
-	if err := replaceOptions(dir, name, old, addLanguage(old.data, code)); err != nil {
+	// Looking up the code takes a moment. Read again just before writing.
+	f, err = dir.OpenFile(name, os.O_RDWR|os.O_APPEND, 0)
+	if err != nil {
 		return false, err
 	}
-	return true, nil
+	defer f.Close()
+	if data, err = readLimited(f, maxOptionsBytes); err != nil {
+		return false, fmt.Errorf("read %s: %w", name, err)
+	}
+	if hasLanguage(data) {
+		return false, nil
+	}
+	_, err = f.WriteString(languageLine(data, code))
+	return err == nil, err
 }
 
 // openGameDir opens gameDir, which is gameRoot or below it, without following
@@ -77,32 +113,6 @@ func openGameDir(gameRoot, gameDir string) (*os.Root, error) {
 	}
 	defer root.Close()
 	return root.OpenRoot(rel)
-}
-
-type options struct {
-	data []byte
-	mode fs.FileMode // 0 when there is no file yet
-}
-
-func readOptions(dir *os.Root, name string) (options, error) {
-	info, err := dir.Lstat(name)
-	if err != nil {
-		return options{}, err
-	}
-	// A linked options.txt is shared on purpose; replacing it would cut the link.
-	if !info.Mode().IsRegular() {
-		return options{}, fmt.Errorf("%s is not a regular file", name)
-	}
-	f, err := dir.Open(name)
-	if err != nil {
-		return options{}, err
-	}
-	defer f.Close()
-	data, err := readLimited(f, maxOptionsBytes)
-	if err != nil {
-		return options{}, fmt.Errorf("read %s: %w", name, err)
-	}
-	return options{data: data, mode: info.Mode().Perm()}, nil
 }
 
 func readLimited(r io.Reader, limit int64) ([]byte, error) {
@@ -124,60 +134,20 @@ func hasLanguage(data []byte) bool {
 	return false
 }
 
-// addLanguage appends the setting and keeps every existing byte: old versions
-// write options.txt in the system's code page.
-func addLanguage(data []byte, code string) []byte {
+// languageLine is what to append to data, in data's own line format.
+func languageLine(data []byte, code string) string {
 	eol := "\n"
-	if bytes.Contains(data, []byte("\r\n")) {
+	switch {
+	case bytes.Contains(data, []byte("\r\n")):
 		eol = "\r\n"
+	case bytes.IndexByte(data, '\r') >= 0 && bytes.IndexByte(data, '\n') < 0:
+		eol = "\r"
 	}
-	out := bytes.Clone(data)
-	if len(out) > 0 && !bytes.ContainsAny(out[len(out)-1:], "\r\n") {
-		out = append(out, eol...)
+	line := "lang:" + code + eol
+	if n := len(data); n > 0 && data[n-1] != '\n' && data[n-1] != '\r' {
+		line = eol + line
 	}
-	return append(out, "lang:"+code+eol...)
-}
-
-// replaceOptions replaces old, the current content of name, with data. It
-// gives up when a running game saved its settings meanwhile.
-func replaceOptions(dir *os.Root, name string, old options, data []byte) (err error) {
-	mode := old.mode
-	if mode == 0 {
-		mode = 0o644
-	} else if mode&0o200 == 0 {
-		return fmt.Errorf("%s is read-only", name)
-	}
-	tmp := path.Join(path.Dir(name), ".minego-options-"+rand.Text()+".tmp")
-	f, err := dir.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err != nil {
-			_ = dir.Remove(tmp)
-		}
-	}()
-	_, err = f.Write(data)
-	if err == nil && old.mode != 0 {
-		err = f.Chmod(mode) // the umask applied to OpenFile
-	}
-	if err == nil {
-		err = f.Sync()
-	}
-	if err = errors.Join(err, f.Close()); err != nil {
-		return err
-	}
-	now, err := readOptions(dir, name)
-	if errors.Is(err, fs.ErrNotExist) && old.mode == 0 {
-		err = nil
-	}
-	if err != nil {
-		return err
-	}
-	if now.mode != old.mode || !bytes.Equal(now.data, old.data) {
-		return fmt.Errorf("%s changed meanwhile", name)
-	}
-	return dir.Rename(tmp, name)
+	return line
 }
 
 // chineseCode is the game's own name for Simplified Chinese, "" when v has no

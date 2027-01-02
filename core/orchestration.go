@@ -126,9 +126,9 @@ func (s *service) Launch(id string) task.ID {
 			return fmt.Errorf("core: build command for %q: %w", id, err)
 		}
 		// The game is playable in English, so this never stops a launch.
-		s.optionsMu.Lock()
+		s.instanceMu.Lock()
 		wrote, err := defaultChinese(cfg.GameRoot, dir, game.version)
-		s.optionsMu.Unlock()
+		s.instanceMu.Unlock()
 		if err != nil {
 			h.Log(event.Warn, "options", "未能把游戏语言默认设为简体中文："+err.Error())
 		} else if wrote {
