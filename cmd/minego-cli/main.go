@@ -146,7 +146,8 @@ func (c *cli) run(ctx context.Context, args []string) int {
 		}
 	}
 	api, err := c.newCore(core.Deps{
-		Platform: platform.Current(), Paths: paths, Proxy: mygoadapter.SystemProxy, LauncherVersion: version.Launcher,
+		Platform: platform.Current(), RosettaMissing: platform.RosettaMissing,
+		Paths: paths, Proxy: mygoadapter.SystemProxy, LauncherVersion: version.Launcher,
 		MicrosoftClientID: version.MicrosoftClientID, Secrets: mygoadapter.Secrets(),
 	})
 	if err != nil {

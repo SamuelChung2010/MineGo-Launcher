@@ -86,6 +86,8 @@ type service struct {
 	instances  instance.Store
 	accounts   *account.Manager
 	platform   platform.Platform
+	// rosettaMissing is Deps.RosettaMissing and may be nil.
+	rosettaMissing func(context.Context) bool
 	// commands builds launch commands from a resolved version, the platform
 	// and the launch options. It is a pure function and touches no files.
 	commands launch.Builder
@@ -101,7 +103,13 @@ type service struct {
 
 	cacheDir string
 	client   *http.Client
+	mirror   netx.Mirror // BMCLAPI, behind the official source while it hangs
 	clock    event.Clock
+
+	// purge is purgeVersion; cleanup tracks the startup purge in the
+	// background. Tests replace the one and wait for the other.
+	purge   func(versions *os.Root, trash string) error
+	cleanup sync.WaitGroup
 
 	mu sync.RWMutex
 	// versions fetches Mojang's version manifest with client and caches it
@@ -155,11 +163,18 @@ func newService(deps Deps) (*service, error) {
 		client = c
 	}
 	clock := event.SystemClock{}
+	// One memory of silent hosts for metadata and downloads alike: what the
+	// version list learns about a hung mirror, the game files need not.
+	failover := netx.NewFailover(clock.Now)
+	observed := *client
+	observed.Transport = failover.Transport(client.Transport)
+	client = &observed
+	mirror := failover.Mirror(netx.BMCLAPI)
 	versions, err := meta.NewRepository(meta.RepoConfig{
 		Root:     cfg.GameRoot,
 		CacheDir: deps.Paths.Cache,
 		HTTP:     client,
-		Mirror:   netx.BMCLAPI,
+		Mirror:   mirror,
 		Now:      clock.Now,
 	})
 	if err != nil {
@@ -168,12 +183,13 @@ func newService(deps Deps) (*service, error) {
 	downloads := download.New(client, download.Options{
 		Retries:       downloadRetries,
 		HashCachePath: filepath.Join(deps.Paths.Cache, hashCacheFile),
+		Sources:       failover,
 	})
 	javaCache := filepath.Join(deps.Paths.Cache, "java")
 	mojangJava, err := java.NewMojangProvider(java.MojangConfig{
 		HTTP:      client,
 		Downloads: downloads,
-		Mirror:    netx.BMCLAPI,
+		Mirror:    mirror,
 		CacheDir:  javaCache,
 		Now:       clock.Now,
 	})
@@ -207,11 +223,11 @@ func newService(deps Deps) (*service, error) {
 		tasks:         versionTasks{task.NewManager(bus, task.Options{Clock: clock})},
 		downloads:     downloads,
 		providers: map[modloader.Kind]modloader.Provider{
-			modloader.LegacyFabric: modloader.NewLegacyFabric(client, netx.BMCLAPI),
-			modloader.Fabric:       modloader.NewFabric(client, netx.BMCLAPI),
-			modloader.Quilt:        modloader.NewQuilt(client, netx.BMCLAPI),
-			modloader.Forge:        modloader.NewForge(client, netx.BMCLAPI, downloads, deps.Platform),
-			modloader.NeoForge:     modloader.NewNeoForge(client, netx.BMCLAPI, downloads, deps.Platform),
+			modloader.LegacyFabric: modloader.NewLegacyFabric(client, mirror),
+			modloader.Fabric:       modloader.NewFabric(client, mirror),
+			modloader.Quilt:        modloader.NewQuilt(client, mirror),
+			modloader.Forge:        modloader.NewForge(client, mirror, downloads, deps.Platform),
+			modloader.NeoForge:     modloader.NewNeoForge(client, mirror, downloads, deps.Platform),
 			modloader.Cleanroom:    modloader.NewCleanroom(client, downloads, deps.Platform),
 		},
 		javas:              javas,
@@ -220,19 +236,22 @@ func newService(deps Deps) (*service, error) {
 		instances:          instanceStore,
 		accounts:           account.NewManager(accountStore, deps.Secrets, client, deps.MicrosoftClientID, clock.Now),
 		platform:           deps.Platform,
+		rosettaMissing:     deps.RosettaMissing,
 		commands:           launch.NewBuilder(),
 		runner:             versionRunner{launch.NewRunner(bus, launch.RunnerOptions{Clock: clock})},
 		launcherVersion:    version,
 		cacheDir:           deps.Paths.Cache,
 		client:             client,
+		mirror:             mirror,
+		purge:              purgeVersion,
 		clock:              clock,
 		versions:           versions,
 		gameRoot:           cfg.GameRoot,
 		pendingSettingsErr: pendingErr,
 	}
-	svc.installer = versionInstaller{install.New(dynamicVersionRepo{s: svc}, downloads, client, netx.BMCLAPI), &svc.activity}
+	svc.installer = versionInstaller{install.New(dynamicVersionRepo{s: svc}, downloads, client, mirror), &svc.activity}
 	if pendingErr == nil {
-		cleanupVersionTrash(cfg.GameRoot)
+		svc.cleanupVersionTrash(cfg.GameRoot)
 	}
 	return svc, nil
 }
@@ -268,7 +287,9 @@ func (s *service) versionRepo() meta.Repository {
 }
 
 func (s *service) Versions(ctx context.Context) (*VersionList, error) {
-	repo := s.versionRepo()
+	s.mu.RLock()
+	root, repo := s.gameRoot, s.versions
+	s.mu.RUnlock()
 	m, err := repo.Manifest(ctx)
 	if err != nil {
 		return nil, err
@@ -276,6 +297,13 @@ func (s *service) Versions(ctx context.Context) (*VersionList, error) {
 	installed, err := repo.Installed(ctx)
 	if err != nil {
 		return nil, err
+	}
+	for i := range installed {
+		// The same answer InstallContent acts on. A damaged profile only
+		// leaves its own entry unidentified.
+		if game, loader, err := content.Game(root, installed[i].ID); err == nil {
+			installed[i].GameVersion, installed[i].Loader = game, string(loader)
+		}
 	}
 	return &VersionList{
 		LatestRelease:  m.Latest.Release,
@@ -333,7 +361,7 @@ func (s *service) versionRepoForRoot(root string) (meta.Repository, error) {
 		Root:     clean,
 		CacheDir: s.cacheDir,
 		HTTP:     s.client,
-		Mirror:   netx.BMCLAPI,
+		Mirror:   s.mirror,
 		Now:      s.clock.Now,
 	})
 }
@@ -383,7 +411,7 @@ func (s *service) SaveSettings(cfg settings.Settings) error {
 			Root:     newRoot,
 			CacheDir: s.cacheDir,
 			HTTP:     s.client,
-			Mirror:   netx.BMCLAPI,
+			Mirror:   s.mirror,
 			Now:      s.clock.Now,
 		})
 		if err != nil {
@@ -575,6 +603,10 @@ func (s *service) installModpack(h task.Handle, req ModpackRequest) error {
 	digest, err := fsutil.HashFile(ctx, path)
 	if err != nil {
 		return fmt.Errorf("core: hash modpack: %w", err)
+	}
+	// installVersion checks too, but only after the pack's own files.
+	if err := s.checkInstallRosetta(ctx, cfg, pack.GameVersion, pack.Loader); err != nil {
+		return err
 	}
 	if len(pack.CurseForgeFiles) > 0 {
 		h.SetStage("modpack-resolve")

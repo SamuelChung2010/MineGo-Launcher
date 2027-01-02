@@ -37,4 +37,10 @@ type InstalledVersion struct {
 	// Complete is false while an ".incomplete" marker exists: an install was
 	// interrupted and must be resumed before launching (T15).
 	Complete bool `json:"complete"`
+	// GameVersion and Loader (a modloader.Kind, "" for vanilla) are read from
+	// the version's metadata, so they survive a renamed directory. Repository
+	// leaves them empty; core.API.Versions fills them in. An empty GameVersion
+	// means neither is known.
+	GameVersion string `json:"gameVersion,omitempty"`
+	Loader      string `json:"loader,omitempty"`
 }

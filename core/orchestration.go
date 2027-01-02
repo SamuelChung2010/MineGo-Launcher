@@ -95,6 +95,10 @@ func (s *service) Launch(id string) task.ID {
 		if memory <= 0 {
 			memory = cfg.MaxMemoryMB
 		}
+		// An Intel Java may also be chosen for a version with native libraries.
+		if err := s.checkLaunchRosetta(ctx, cfg.GameRoot, in.VersionID, path); err != nil {
+			return err
+		}
 		game, err := s.prepare(h, cfg.GameRoot, in.VersionID, path)
 		if err != nil {
 			return fmt.Errorf("core: prepare instance %q: %w", id, err)
@@ -102,6 +106,10 @@ func (s *service) Launch(id string) task.ID {
 		if path != "" {
 			if err := checkManualJava(runtimeRequirement(game.version, s.platform), game.runtime); err != nil {
 				return fmt.Errorf("core: Java for %q: %w", id, err)
+			}
+			// Again, in case the version could not be resolved before.
+			if err := s.checkRosetta(ctx, platform.Platform{OS: s.platform.OS, Arch: game.runtime.Arch}); err != nil {
+				return err
 			}
 		}
 		// Preparation can take minutes. Recheck removal and expiry right before launch.
@@ -166,11 +174,15 @@ func (s *service) prepare(h task.Handle, root, id, path string) (preparedGame, e
 	return game, ctx.Err()
 }
 
+func isCleanroom(v *meta.ClientJSON) bool {
+	return v.MainClass == "top.outlands.foundation.boot.Foundation" && v.InheritsFrom == "1.12.2"
+}
+
 // Manual Java selection normally overrides the manifest. Cleanroom requires
 // at least the declared major and the architecture of its native libraries.
 func (s *service) gameJava(h task.Handle, v *meta.ClientJSON, path string) (java.Runtime, error) {
 	req := runtimeRequirement(v, s.platform)
-	if path != "" && v.MainClass == "top.outlands.foundation.boot.Foundation" && v.InheritsFrom == "1.12.2" {
+	if path != "" && isCleanroom(v) {
 		return s.manualCleanroomJava(h, req, path)
 	}
 	return s.ensureJava(h, req, path)
@@ -206,6 +218,13 @@ func (s *service) installBase(h task.Handle, root, id string, layer *install.Lay
 			return preparedGame{}, fmt.Errorf("core: resolve %q: %w", id, err)
 		}
 		p = runtimeRequirement(v, p).Platform
+		// Object before downloading the game, not when it fails to start.
+		// installVersion has checked what runs with a layer.
+		if layer == nil {
+			if err := s.checkRosetta(ctx, p); err != nil {
+				return preparedGame{}, err
+			}
+		}
 	}
 	if err := s.installer.Install(ctx, install.Request{Root: root, VersionID: id, Platform: p, Layer: layer}, h); err != nil {
 		if ctx.Err() != nil {
@@ -242,6 +261,9 @@ func (s *service) installVersion(h task.Handle, cfg settings.Settings, game stri
 	}
 	if loader == modloader.Vanilla && id == game {
 		_, err := s.prepare(h, cfg.GameRoot, game, cfg.JavaPath)
+		return err
+	}
+	if err := s.checkInstallRosetta(h.Context(), cfg, game, loader); err != nil {
 		return err
 	}
 	if loader == modloader.Vanilla {
@@ -310,11 +332,12 @@ func (s *service) installVersion(h task.Handle, cfg settings.Settings, game stri
 			}
 			plan.Process = func(ctx context.Context) error {
 				req := runtimeRequirement(parent, s.platform)
+				canRun := func() error { return s.checkManualRosetta(ctx, cfg.JavaPath) }
 				rt, err := s.ensureJava(h, req, cfg.JavaPath)
 				if err != nil {
-					return err
+					return cmp.Or(canRun(), err)
 				}
-				return runLoaderProcessors(h, rt.Java, cfg.GameRoot, temp, req.Platform, result.Processors)
+				return runLoaderProcessors(h, rt.Java, cfg.GameRoot, temp, req.Platform, result.Processors, canRun)
 			}
 		}
 		return plan, nil
@@ -379,7 +402,9 @@ func (l processorLog) Publish(e event.Event) {
 	}
 }
 
-func runLoaderProcessors(h task.Handle, javaPath, root, temp string, p platform.Platform, steps []modloader.Processor) error {
+// runLoaderProcessors runs the steps whose outputs are not in place yet. It asks
+// canRun first, and only then: reinstalling a loader may have nothing to run.
+func runLoaderProcessors(h task.Handle, javaPath, root, temp string, p platform.Platform, steps []modloader.Processor, canRun func() error) error {
 	ctx := h.Context()
 	h.SetStage("loader-processors")
 	runner := launch.NewRunner(processorLog{h}, launch.RunnerOptions{})
@@ -411,6 +436,9 @@ func runLoaderProcessors(h task.Handle, javaPath, root, temp string, p platform.
 		main, err := processorMain(step.Jar)
 		if err != nil {
 			return fmt.Errorf("core: main class of %q: %w", step.Jar, err)
+		}
+		if err := canRun(); err != nil {
+			return err
 		}
 		cp := strings.Join(classpath, p.ClasspathSeparator())
 		args := append([]string{"-Djava.io.tmpdir=" + temp, "-cp", cp, main}, step.Args...)

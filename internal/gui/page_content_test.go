@@ -224,6 +224,10 @@ func TestContentHelpersPure(t *testing.T) {
 	installed := []meta.InstalledVersion{
 		{ID: "1.21.4-fabric-0.16.10", InheritsFrom: "1.21.4"},
 		{ID: "1.20.1-forge-47.3.0", InheritsFrom: "1.20.1"},
+		// Renamed versions: only Core's metadata tells what they are.
+		{ID: "生存", InheritsFrom: "1.21.4", GameVersion: "1.21.4", Loader: "fabric"},
+		{ID: "my forge notes", GameVersion: "1.21.4"},
+		{ID: "1.19.2-forge-43.4.0", GameVersion: "1.19.2-forge-43.4.0", Loader: "forge"},
 	}
 	for _, tc := range []struct {
 		vid      string
@@ -231,6 +235,9 @@ func TestContentHelpersPure(t *testing.T) {
 		wantLdr  modloader.Kind
 	}{
 		{"1.21.4", "1.21.4", modloader.Vanilla},
+		{"生存", "1.21.4", modloader.Fabric},
+		{"my forge notes", "1.21.4", modloader.Vanilla},
+		{"1.19.2-forge-43.4.0", "1.19.2", modloader.Forge},
 		{"1.21.4-fabric-0.16.10", "1.21.4", modloader.Fabric},
 		{"1.20.1-forge-47.3.0", "1.20.1", modloader.Forge},
 		{"1.12.2-cleanroom-0.7.21-alpha", "1.12.2", modloader.Cleanroom},

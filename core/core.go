@@ -223,7 +223,11 @@ type Deps struct {
 	// Secrets stores verified sessions in the OS credential store.
 	Secrets  account.SecretStore
 	Platform platform.Platform
-	Paths    Paths
+	// RosettaMissing reports that an Apple silicon Mac cannot run Intel
+	// programs (apps pass platform.RosettaMissing). Core asks before
+	// installing or starting what needs an Intel Java; nil never objects.
+	RosettaMissing func(context.Context) bool
+	Paths          Paths
 	// HTTP, when nil, is built from the settings' netx.Config and Proxy.
 	HTTP *http.Client
 	// Proxy resolves the system proxy (the app passes MyGo's netproxy.Proxy

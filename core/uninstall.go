@@ -204,7 +204,7 @@ func (s *service) DeleteVersion(id string) task.ID {
 		}
 		h.Add(1, 0)
 		h.SetStage("删除文件")
-		if err := purgeVersion(versions, trash); err != nil {
+		if err := s.purge(versions, trash); err != nil {
 			return fmt.Errorf("版本已移除，残留文件将在下次启动时重试清理: %w", err)
 		}
 		h.Add(1, 0)
@@ -348,13 +348,18 @@ func purgeVersion(versions *os.Root, trash string) error {
 	return versions.Remove(trash)
 }
 
-func cleanupVersionTrash(root string) {
+// cleanupVersionTrash finishes deletions that an earlier run left behind. Only
+// the listing holds up startup: a leftover can be a modpack of many thousand
+// files, so purging runs in the background. The names are fixed up front and
+// so never include what DeleteVersion moves aside in this run. Quitting
+// halfway is fine, as the marker goes last and the next start continues.
+func (s *service) cleanupVersionTrash(root string) {
 	versions, err := openVersions(root)
 	if err != nil {
 		return
 	}
-	defer versions.Close()
 	entries, _ := fs.ReadDir(versions.FS(), ".")
+	var trash []string
 	for _, entry := range entries {
 		name := entry.Name()
 		suffix, ok := strings.CutPrefix(name, trashPrefix)
@@ -366,9 +371,19 @@ func cleanupVersionTrash(root string) {
 			continue
 		}
 		if stamp, err := strconv.ParseInt(suffix[i+1:], 10, 64); err == nil && stamp > 0 {
-			_ = purgeVersion(versions, name)
+			trash = append(trash, name)
 		}
 	}
+	if len(trash) == 0 {
+		versions.Close()
+		return
+	}
+	s.cleanup.Go(func() {
+		defer versions.Close()
+		for _, name := range trash {
+			_ = s.purge(versions, name)
+		}
+	})
 }
 
 // pruneProfiles returns nil if nothing matched. Splice out whole members

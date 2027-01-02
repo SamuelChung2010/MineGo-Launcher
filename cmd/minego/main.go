@@ -110,7 +110,8 @@ func openCore(configDir, cacheDir func() (string, error)) (core.API, string, fun
 		}
 	}
 	api, err := core.New(core.Deps{
-		Platform: platform.Current(), Paths: paths, Proxy: mygoadapter.SystemProxy, LauncherVersion: version.Launcher,
+		Platform: platform.Current(), RosettaMissing: platform.RosettaMissing,
+		Paths: paths, Proxy: mygoadapter.SystemProxy, LauncherVersion: version.Launcher,
 		MicrosoftClientID: version.MicrosoftClientID, Secrets: mygoadapter.Secrets(),
 	})
 	if err != nil {

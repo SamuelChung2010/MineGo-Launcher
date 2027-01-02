@@ -6,12 +6,32 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 )
 
 type largeFileKey struct{}
+
+// yieldKey holds the sources of a file as a yield, unless the request is the
+// last resort.
+type yieldKey struct{}
+
+// yield is a source's host and those of the sources still to come. The host is
+// the source's own, also while a redirect leads to another.
+type yield struct {
+	host string
+	next []string
+}
+
+var errYield = failure{"download.stall", true, errors.New("source stopped responding")}
+
+// due reports whether the source should give way: its host went silent, and
+// another one has not.
+func (y *yield) due(s SourceHealth) bool {
+	return y != nil && s != nil && s.Down(y.host) && slices.ContainsFunc(y.next, func(h string) bool { return !s.Down(h) })
+}
 
 // Limit each actual HTTP hop, including redirects. Hold the slot until
 // the response body closes, and never charge queue time as a network stall.
@@ -118,14 +138,23 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithCancel(req.Context())
+	// The host may have gone silent while this request was queued for it.
+	if y, _ := req.Context().Value(yieldKey{}).(*yield); y.due(t.opts.Sources) {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		t.releaseLocked(host)
+		return nil, errYield
+	}
+	ctx, cancelCause := context.WithCancelCause(req.Context())
+	cancel := func() { cancelCause(nil) }
+	stall := func() { cancelCause(stalled{}) }
 	done := sync.OnceFunc(func() {
 		cancel()
 		t.mu.Lock()
 		defer t.mu.Unlock()
 		t.releaseLocked(host)
 	})
-	timer := time.AfterFunc(t.opts.StallTimeout, cancel)
+	timer := time.AfterFunc(t.opts.StallTimeout, stall)
 	resp, err := t.next.RoundTrip(req.WithContext(ctx))
 	if !timer.Stop() {
 		if resp != nil && resp.Body != nil {
@@ -148,9 +177,17 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		resp.Body = http.NoBody
 	}
-	resp.Body = &watchedBody{ReadCloser: resp.Body, opts: t.opts, cancel: cancel, done: done}
+	resp.Body = &watchedBody{ReadCloser: resp.Body, opts: t.opts, stall: stall, cancel: cancel, done: done}
 	return resp, nil
 }
+
+// stalled is the cause of a request cancelled for StallTimeout. As a net.Error
+// it lets Sources tell that from a cancelled task or a caller's deadline.
+type stalled struct{}
+
+func (stalled) Error() string   { return "download stalled" }
+func (stalled) Timeout() bool   { return true }
+func (stalled) Temporary() bool { return true }
 
 func stallError() error { return failure{"download.stall", true, errors.New("download stalled")} }
 
@@ -159,7 +196,8 @@ func stallError() error { return failure{"download.stall", true, errors.New("dow
 type watchedBody struct {
 	io.ReadCloser
 	opts    Options
-	cancel  context.CancelFunc
+	stall   func()
+	cancel  func()
 	done    func()
 	elapsed time.Duration
 	bytes   int64
@@ -167,7 +205,7 @@ type watchedBody struct {
 
 func (b *watchedBody) Read(p []byte) (int, error) {
 	start := time.Now()
-	timer := time.AfterFunc(b.opts.StallTimeout, b.cancel)
+	timer := time.AfterFunc(b.opts.StallTimeout, b.stall)
 	n, err := b.ReadCloser.Read(p)
 	if !timer.Stop() {
 		return n, stallError()

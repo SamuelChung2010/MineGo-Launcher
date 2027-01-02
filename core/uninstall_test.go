@@ -267,13 +267,35 @@ func TestDeleteVersionInterruptedCleanup(t *testing.T) {
 	if list, err := s.versions.Installed(t.Context()); err != nil || len(list) != 0 {
 		t.Fatalf("installed: %v %v", list, err)
 	}
-	if _, err := newService(deps); err != nil {
+	next, err := newService(deps)
+	if err != nil {
 		t.Fatal(err)
 	}
+	next.cleanup.Wait()
 	if _, err := versions.Stat(trash); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("trash: %v", err)
 	}
 	checkGameFile(t, root, "versions/.minego-trash-user-123/notes", "preserve")
+}
+
+// Startup must not wait for a leftover to be deleted, however large it is.
+func TestVersionTrashIsPurgedInBackground(t *testing.T) {
+	s, root, _ := uninstallFixture(t)
+	const trash = ".minego-trash-pack-123"
+	putGameFile(t, root, "versions/"+trash+"/"+trash, "")
+	putGameFile(t, root, "versions/"+trash+"/saves/data", "old")
+	release := make(chan struct{})
+	s.purge = func(versions *os.Root, name string) error {
+		<-release
+		return purgeVersion(versions, name)
+	}
+	s.cleanupVersionTrash(root) // Deadlocks here if it purges by itself.
+	checkGameFile(t, root, "versions/"+trash+"/saves/data", "old")
+	close(release)
+	s.cleanup.Wait()
+	if _, err := os.Stat(filepath.Join(root, "versions", trash)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("trash: %v", err)
+	}
 }
 
 type failSecondDelete struct{ instance.Store }

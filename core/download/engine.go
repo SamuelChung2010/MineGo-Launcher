@@ -34,6 +34,19 @@ type Options struct {
 	// HashCachePath is an optional JSON file in a trusted cache directory.
 	// Without it the cache lives only as long as this engine.
 	HashCachePath string
+	// Sources, when set, knows which hosts stopped answering. Files then
+	// try those last, and one already queued for such a host moves on to
+	// its next source instead of waiting for its own timeout.
+	Sources SourceHealth
+}
+
+// SourceHealth is what the engine asks about hosts; netx.Failover is one. It
+// learns by observing the transport of the client given to New.
+type SourceHealth interface {
+	// Order returns urls with the sources to avoid last.
+	Order(urls []string) []string
+	// Down reports whether a URL's host is one to avoid.
+	Down(host string) bool
 }
 
 type engine struct {
