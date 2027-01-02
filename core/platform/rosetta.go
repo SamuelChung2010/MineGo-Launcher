@@ -1,8 +1,8 @@
 package platform
 
 import (
+	"bytes"
 	"context"
-	"errors"
 	"os"
 	"os/exec"
 	"time"
@@ -24,7 +24,7 @@ func rosettaMissing(ctx context.Context, runtime, name string, args ...string) b
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	err := exec.CommandContext(ctx, name, args...).Run()
-	var exit *exec.ExitError
-	return ctx.Err() == nil && errors.As(err, &exit) && exit.Exited()
+	out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
+	// Only EBADARCH means that; a sandbox, say, refuses for other reasons.
+	return err != nil && bytes.Contains(out, []byte("Bad CPU type"))
 }

@@ -183,7 +183,35 @@ func TestIntegrationRosettaMissing(t *testing.T) {
 	if err := e.s.SaveInstance(t.Context(), in); err != nil {
 		t.Fatal(err)
 	}
+	before = e.w.requestsTotal()
 	check("launch with Intel Java", e.s.Launch(in.ID), true)
+	// A Java without metadata is judged by its file, as it cannot be run.
+	putGameFile(t, dir, "bare/bin/java", "\xcf\xfa\xed\xfe\x07\x00\x00\x01\x03\x00\x00\x00\x02\x00\x00\x00"+strings.Repeat("\x00", 16))
+	bare := in
+	bare.ID, bare.JavaPath = "bare", filepath.Join(dir, "bare/bin/java")
+	if err := e.s.SaveInstance(t.Context(), bare); err != nil {
+		t.Fatal(err)
+	}
+	check("launch with bare Intel Java", e.s.Launch(bare.ID), true)
+	// Forge's installer runs programs on the chosen Java.
+	cfg, err := e.s.Settings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.JavaPath = in.JavaPath
+	if err := e.s.SaveSettings(cfg); err != nil {
+		t.Fatal(err)
+	}
+	check("install Forge with Intel Java", e.s.InstallGame(InstallRequest{GameVersion: e.w.release.ID, Loader: modloader.Forge, LoaderVersion: "1"}), true)
+	cfg.JavaPath = ""
+	if err := e.s.SaveSettings(cfg); err != nil {
+		t.Fatal(err)
+	}
+	pack := writeFile(t, filepath.Join(dir, "old.mrpack"), mrpack(t, "Old", "1.12.2", nil, []any{mrEntry("mods/a.jar", "https://cdn.modrinth.com/a.jar", []byte("a"), "required")}, nil))
+	check("install modpack", e.s.InstallModpack(ModpackRequest{Path: pack}), true)
+	if n := e.w.requestsTotal() - before; n != 0 {
+		t.Errorf("%d requests before the refusal", n)
+	}
 	missing = false
 	check("with Rosetta", e.s.Launch("1.12.2"), false)
 	missing, e.s.platform.Arch = true, platform.X86_64

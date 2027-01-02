@@ -23,6 +23,10 @@ const (
 	// failoverStrikes is how many transfers in a row must time out before a
 	// host goes last. One may be a single bad node behind a mirror.
 	failoverStrikes = 2
+	// failoverQuiet is the silence that counts when a caller's own deadline
+	// ends a request. It is below the 30 s deadlines of the metadata
+	// requests; a deadline that cuts off moving data blames nobody.
+	failoverQuiet = 20 * time.Second
 )
 
 // Failover remembers hosts that stopped answering and moves them behind the
@@ -31,10 +35,10 @@ const (
 // that is the only one left is still tried.
 //
 // Transport observes requests, Mirror and Order apply what it learned. Only
-// timeouts count; an HTTP error is an answer, and costs no waiting.
+// timeouts count; an HTTP error is an answer, and costs no waiting. The zero
+// value is ready to use.
 type Failover struct {
-	now     func() time.Time
-	silence time.Duration
+	now func() time.Time // nil is time.Now
 
 	mu    sync.Mutex
 	hosts map[string]hostHealth
@@ -47,11 +51,13 @@ type hostHealth struct {
 
 // NewFailover returns a Failover that considers every host healthy. A nil
 // now uses time.Now.
-func NewFailover(now func() time.Time) *Failover {
-	if now == nil {
-		now = time.Now
+func NewFailover(now func() time.Time) *Failover { return &Failover{now: now} }
+
+func (f *Failover) time() time.Time {
+	if f.now == nil {
+		return time.Now()
 	}
-	return &Failover{now: now, silence: failoverSilence, hosts: make(map[string]hostHealth)}
+	return f.now()
 }
 
 func hostKey(u *url.URL) string { return strings.ToLower(u.Host) }
@@ -61,7 +67,7 @@ func hostKey(u *url.URL) string { return strings.ToLower(u.Host) }
 func (f *Failover) Down(host string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.now().Before(f.hosts[strings.ToLower(host)].until)
+	return f.time().Before(f.hosts[strings.ToLower(host)].until)
 }
 
 // Order returns urls with those on hosts that are Down last, otherwise in
@@ -84,7 +90,10 @@ func (f *Failover) timedOut(host string, strikes int) {
 	h := f.hosts[host]
 	h.strikes += strikes
 	if h.strikes >= failoverStrikes {
-		h = hostHealth{until: f.now().Add(failoverPause)}
+		h = hostHealth{until: f.time().Add(failoverPause)}
+	}
+	if f.hosts == nil {
+		f.hosts = make(map[string]hostHealth)
 	}
 	f.hosts[host] = h
 }
@@ -138,9 +147,10 @@ func (t failoverTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	host := hostKey(first.URL)
 	ctx, cancel := context.WithCancelCause(r.Context())
+	start := time.Now()
 	resp, err := t.next.RoundTrip(r.WithContext(ctx))
 	if err != nil {
-		if timedOut(ctx, err) {
+		if timedOut(ctx, err, time.Since(start)) {
 			strikes := 1
 			if first == r { // The host itself is silent, not one of its nodes.
 				strikes = failoverStrikes
@@ -161,14 +171,18 @@ func (t failoverTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
-// timedOut tells silence from a caller that gave up. The download engine
-// cancels stalled requests itself and names a timeout as the cause.
-func timedOut(ctx context.Context, err error) bool {
+// timedOut reports whether err came from the host's silence, which lasted for
+// quiet when the request ended, and not from a caller that gave up.
+func timedOut(ctx context.Context, err error, quiet time.Duration) bool {
 	var ne net.Error
-	if cause := context.Cause(ctx); cause != nil {
-		return errors.As(cause, &ne) && ne.Timeout()
+	switch cause := context.Cause(ctx); {
+	case cause == nil:
+		return errors.As(err, &ne) && ne.Timeout()
+	case errors.Is(cause, silentError{}):
+		return true
+	default:
+		return errors.Is(cause, context.DeadlineExceeded) && quiet >= failoverQuiet
 	}
-	return errors.As(err, &ne) && ne.Timeout()
 }
 
 type failoverBody struct {
@@ -182,7 +196,8 @@ type failoverBody struct {
 }
 
 func (b *failoverBody) Read(p []byte) (int, error) {
-	timer := time.AfterFunc(b.f.silence, func() { b.cancel(silentError{}) })
+	start := time.Now()
+	timer := time.AfterFunc(failoverSilence, func() { b.cancel(silentError{}) })
 	n, err := b.ReadCloser.Read(p)
 	timer.Stop()
 	if err == nil || b.reported {
@@ -194,7 +209,7 @@ func (b *failoverBody) Read(p []byte) (int, error) {
 		if b.complete {
 			b.f.answered(b.host)
 		}
-	case timedOut(b.ctx, err):
+	case timedOut(b.ctx, err, time.Since(start)):
 		b.f.timedOut(b.host, 1)
 		if errors.Is(context.Cause(b.ctx), silentError{}) {
 			err = silentError{}

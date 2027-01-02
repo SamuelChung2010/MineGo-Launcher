@@ -167,3 +167,54 @@ func TestFailoverMirror(t *testing.T) {
 		t.Fatalf("down: %v", got)
 	}
 }
+
+// tricklingBody sends a byte every second for ever.
+type tricklingBody struct{ ctx context.Context }
+
+func (b tricklingBody) Read(p []byte) (int, error) {
+	select {
+	case <-time.After(time.Second):
+		p[0] = '.'
+		return 1, nil
+	case <-b.ctx.Done():
+		return 0, context.Cause(b.ctx)
+	}
+}
+func (tricklingBody) Close() error { return nil }
+
+// A caller's deadline counts against a silent host only, not a slow one.
+func TestFailoverCallerDeadline(t *testing.T) {
+	silent := func(r *http.Request) (*http.Response, error) {
+		<-r.Context().Done()
+		return nil, context.Cause(r.Context())
+	}
+	moving := func(r *http.Request) (*http.Response, error) {
+		return respond(r, 200, tricklingBody{r.Context()}), nil
+	}
+	for _, tc := range []struct {
+		name     string
+		trip     tripFunc
+		deadline time.Duration
+		down     bool
+	}{
+		{"moving data", moving, 29 * time.Second, false},
+		{"impatient caller", silent, 5 * time.Second, false},
+		{"silent host", silent, 29 * time.Second, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var f Failover // The zero value works.
+				for range 3 {
+					ctx, cancel := context.WithTimeout(t.Context(), tc.deadline)
+					if err := fetch(ctx, &http.Client{Transport: f.Transport(tc.trip)}, "https://mirror.test/a"); err == nil {
+						t.Fatal("no error")
+					}
+					cancel()
+				}
+				if got := f.Down("mirror.test"); got != tc.down {
+					t.Errorf("down = %t, want %t", got, tc.down)
+				}
+			})
+		})
+	}
+}

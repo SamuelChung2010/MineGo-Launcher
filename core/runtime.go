@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"debug/macho"
 	"errors"
 	"fmt"
 	"strings"
@@ -9,7 +10,9 @@ import (
 	"github.com/SamuelChung2010/MineGo/core/event"
 	"github.com/SamuelChung2010/MineGo/core/java"
 	"github.com/SamuelChung2010/MineGo/core/meta"
+	"github.com/SamuelChung2010/MineGo/core/modloader"
 	"github.com/SamuelChung2010/MineGo/core/platform"
+	"github.com/SamuelChung2010/MineGo/core/settings"
 	"github.com/SamuelChung2010/MineGo/core/task"
 )
 
@@ -28,15 +31,72 @@ func runtimeRequirement(v *meta.ClientJSON, p platform.Platform) java.Requiremen
 	return req
 }
 
-// checkRosetta refuses an Intel Java for p on an Apple silicon Mac without
-// Rosetta 2. The game would fail to start with nothing the player can act on.
+// noRosetta reports that s runs on an Apple silicon Mac without Rosetta 2.
+func (s *service) noRosetta(ctx context.Context) bool {
+	return s.platform.OS == platform.MacOS && s.platform.Arch == platform.ARM64 &&
+		s.rosettaMissing != nil && s.rosettaMissing(ctx)
+}
+
+// errNoRosetta is what the player can act on. Without it the game just fails
+// to start.
+var errNoRosetta = errors.New("这台 Mac 还没有安装 Rosetta 2，运行 Intel 版 Java 需要它（旧版 Minecraft 只能用 Intel 版 Java）。" +
+	"请打开“终端”，运行 softwareupdate --install-rosetta，按提示装好后再试一次。")
+
+// checkRosetta refuses a game that needs an Intel Java, per runtimeRequirement,
+// where none can run.
 func (s *service) checkRosetta(ctx context.Context, p platform.Platform) error {
-	if s.platform.OS != platform.MacOS || s.platform.Arch != platform.ARM64 || p.Arch != platform.X86_64 ||
-		s.rosettaMissing == nil || !s.rosettaMissing(ctx) {
+	if p.Arch == platform.X86_64 && s.noRosetta(ctx) {
+		return errNoRosetta
+	}
+	return nil
+}
+
+// checkManualRosetta refuses an Intel Java chosen in the settings. Probing one
+// with incomplete metadata means running it, so then its file header decides.
+func (s *service) checkManualRosetta(ctx context.Context, path string) error {
+	if path == "" || !s.noRosetta(ctx) {
 		return nil
 	}
-	return errors.New("这台 Mac 还没有安装 Rosetta 2，运行 Intel 版 Java 需要它（旧版 Minecraft 只能用 Intel 版 Java）。" +
-		"请打开“终端”，运行 softwareupdate --install-rosetta，按提示装好后再试一次。")
+	rt, err := s.javas.Probe(ctx, path)
+	if err == nil && rt.Arch == platform.X86_64 || err != nil && intelOnly(path) {
+		return errNoRosetta
+	}
+	return nil
+}
+
+// intelOnly reports whether path is a macOS program for Intel alone; a
+// universal one is not a thin Mach-O file.
+func intelOnly(path string) bool {
+	f, err := macho.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	return f.Cpu == macho.CpuAmd64
+}
+
+// checkInstallRosetta looks ahead at what installing loader on game will run,
+// before anything large is downloaded.
+func (s *service) checkInstallRosetta(ctx context.Context, cfg settings.Settings, game string, loader modloader.Kind) error {
+	// Cleanroom runs 1.12.2 on a native Java.
+	if loader == modloader.Cleanroom || !s.noRosetta(ctx) {
+		return nil
+	}
+	// Their installers run programs on the chosen Java.
+	if loader == modloader.Forge || loader == modloader.NeoForge {
+		if err := s.checkManualRosetta(ctx, cfg.JavaPath); err != nil {
+			return err
+		}
+	}
+	repo, err := s.versionRepoForRoot(cfg.GameRoot)
+	if err != nil {
+		return err
+	}
+	v, err := repo.Resolve(ctx, game)
+	if err != nil {
+		return fmt.Errorf("core: resolve %q: %w", game, err)
+	}
+	return s.checkRosetta(ctx, runtimeRequirement(v, s.platform).Platform)
 }
 
 // Java's Fetch sets its own batch total once. Keep the game's totals and

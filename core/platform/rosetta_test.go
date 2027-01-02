@@ -29,7 +29,8 @@ func TestRosettaMissing(t *testing.T) {
 	}{
 		{"runtime installed", t.Context(), present, []string{"/bin/sh", "-c", "exit 1"}, false},
 		{"Intel program runs", t.Context(), absent, []string{"/bin/sh", "-c", "exit 0"}, false},
-		{"Intel program refused", t.Context(), absent, []string{"/bin/sh", "-c", "exit 1"}, true},
+		{"Intel program refused", t.Context(), absent, []string{"/bin/sh", "-c", "echo 'arch: posix_spawnp: true: Bad CPU type in executable' >&2; exit 1"}, true},
+		{"failed otherwise", t.Context(), absent, []string{"/bin/sh", "-c", "echo 'Operation not permitted' >&2; exit 1"}, false},
 		{"no arch command", t.Context(), absent, []string{absent}, false},
 		{"cancelled", cancelled, absent, []string{"/bin/sh", "-c", "exit 1"}, false},
 	} {

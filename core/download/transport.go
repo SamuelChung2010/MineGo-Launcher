@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -13,8 +14,24 @@ import (
 
 type largeFileKey struct{}
 
-// yieldKey marks a request whose file has another source to try.
+// yieldKey holds the sources of a file as a yield, unless the request is the
+// last resort.
 type yieldKey struct{}
+
+// yield is a source's host and those of the sources still to come. The host is
+// the source's own, also while a redirect leads to another.
+type yield struct {
+	host string
+	next []string
+}
+
+var errYield = failure{"download.stall", true, errors.New("source stopped responding")}
+
+// due reports whether the source should give way: its host went silent, and
+// another one has not.
+func (y *yield) due(s SourceHealth) bool {
+	return y != nil && s != nil && s.Down(y.host) && slices.ContainsFunc(y.next, func(h string) bool { return !s.Down(h) })
+}
 
 // Limit each actual HTTP hop, including redirects. Hold the slot until
 // the response body closes, and never charge queue time as a network stall.
@@ -122,13 +139,13 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	// The host may have gone silent while this request was queued for it.
-	if yield, _ := req.Context().Value(yieldKey{}).(bool); yield && t.opts.Sources != nil && t.opts.Sources.Down(req.URL.Host) {
+	if y, _ := req.Context().Value(yieldKey{}).(*yield); y.due(t.opts.Sources) {
 		t.mu.Lock()
 		defer t.mu.Unlock()
 		t.releaseLocked(host)
-		return nil, failure{"download.stall", true, errors.New("source stopped responding")}
+		return nil, errYield
 	}
-	// A timeout as the cause lets Sources tell a stall from a cancelled task.
+	// The deadline as the cause tells Sources a stall from a cancelled task.
 	ctx, cancelCause := context.WithCancelCause(req.Context())
 	cancel := func() { cancelCause(nil) }
 	stall := func() { cancelCause(context.DeadlineExceeded) }

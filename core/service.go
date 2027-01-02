@@ -604,6 +604,10 @@ func (s *service) installModpack(h task.Handle, req ModpackRequest) error {
 	if err != nil {
 		return fmt.Errorf("core: hash modpack: %w", err)
 	}
+	// installVersion checks too, but only after the pack's own files.
+	if err := s.checkInstallRosetta(ctx, cfg, pack.GameVersion, pack.Loader); err != nil {
+		return err
+	}
 	if len(pack.CurseForgeFiles) > 0 {
 		h.SetStage("modpack-resolve")
 		files, err := modpack.CurseForgeAPI{HTTP: s.client, Base: content.CurseForgeMCIMAPI}.Resolve(ctx, pack.CurseForgeFiles)

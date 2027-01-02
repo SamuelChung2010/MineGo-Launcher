@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -54,6 +55,22 @@ func sourceName(raw string) string {
 	return u.Scheme + "://" + u.Host + u.EscapedPath()
 }
 
+func sourceHost(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return u.Host
+}
+
+func sourceHosts(urls []string) []string {
+	hosts := make([]string, len(urls))
+	for i, raw := range urls {
+		hosts[i] = sourceHost(raw)
+	}
+	return hosts
+}
+
 func (e *engine) download(ctx context.Context, f File, m *meter) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -73,13 +90,18 @@ func (e *engine) download(ctx context.Context, f File, m *meter) (string, error)
 		if e.opts.Sources != nil {
 			sources = e.opts.Sources.Order(sources)
 		}
-		for i, raw := range sources {
+		// A source that gives way is tried after the others, in this round.
+		queue, first := slices.Clone(sources), len(sources)
+		for i := 0; i < len(queue); i++ {
+			raw := queue[i]
 			if err := ctx.Err(); err != nil {
 				return "", err
 			}
 			c := loadPartial(f, raw)
-			// The last source has nothing to give way to.
-			ctx := context.WithValue(ctx, yieldKey{}, i < len(sources)-1)
+			ctx := ctx
+			if i < first {
+				ctx = context.WithValue(ctx, yieldKey{}, &yield{sourceHost(raw), sourceHosts(queue[i+1 : first])})
+			}
 			restart, err := e.attempt(ctx, f, raw, c, m)
 			if restart && ctx.Err() == nil {
 				// A rejected suffix must not strand an otherwise usable source.
@@ -94,6 +116,10 @@ func (e *engine) download(ctx context.Context, f File, m *meter) (string, error)
 			if err == nil {
 				discard(f.Path)
 				return raw, nil
+			}
+			if errors.Is(err, errYield) && ctx.Err() == nil {
+				queue = append(queue, raw)
+				continue
 			}
 			if ctx.Err() != nil {
 				return "", ctx.Err()
