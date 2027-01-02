@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -53,11 +54,11 @@ type itemStore struct {
 }
 
 type cachedItem struct {
-	value    string
-	name     string // the item that changes with the value
-	modified time.Time
-	read     time.Time
-	expiry   *time.Timer
+	value  string
+	items  map[string]time.Time // all that hold the value, and their last change
+	old    bool                 // in the old format
+	read   time.Time
+	expiry *time.Timer
 }
 
 // newItemStore's lock keeps other processes out until unlock: between its
@@ -82,25 +83,33 @@ func (s *itemStore) Get(key string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	name := key // of the item that changes with the value
-	if g.count == 0 {
-		name += itemSuffix
+	c := &cachedItem{items: make(map[string]time.Time), old: g.count > 0, read: start}
+	names := []string{key + itemSuffix}
+	if c.old {
+		names = []string{key}
+		for i := range g.count {
+			names = append(names, g.prefix+strconv.Itoa(i))
+		}
 	}
-	modified, modErr := s.items.Modified(name)
-	var value string
-	if g.count > 0 {
-		value, err = s.old.read(g)
+	settled := true
+	for _, name := range names {
+		modified, err := s.items.Modified(name)
+		// Changed in the same second as it was read, it would look unchanged.
+		settled = settled && err == nil && start.Sub(modified) >= timeSlack
+		c.items[name] = modified
+	}
+	if c.old {
+		c.value, err = s.old.read(g)
 	} else {
-		value, err = s.item(name)
+		c.value, err = s.item(key + itemSuffix)
 	}
 	if err != nil {
 		return "", err
 	}
-	// Changed in the same second as it was read, it would look unchanged.
-	if modErr == nil && start.Sub(modified) >= timeSlack {
-		s.remember(key, &cachedItem{value: value, name: name, modified: modified, read: start})
+	if settled {
+		s.remember(key, c)
 	}
-	return value, nil
+	return c.value, nil
 }
 
 func (s *itemStore) item(name string) (string, error) {
@@ -119,21 +128,32 @@ func (s *itemStore) item(name string) (string, error) {
 	return value, nil
 }
 
-// add makes the item anew and reads it back. It never changes one in place: an item that another
+// replace makes the item anew and reads it back. If that fails it puts last
+// back, if there is one. It never changes an item in place: one that another
 // program made first could let others read it, and would go on doing so.
-func (s *itemStore) add(name, value string) error {
+func (s *itemStore) replace(name, value, last string) error {
 	if err := s.items.Delete(name); err != nil {
 		return err
 	}
+	err := s.add(name, value)
+	if err != nil && last != "" {
+		_ = s.add(name, last)
+	}
+	return err
+}
+
+func (s *itemStore) add(name, value string) error {
 	raw := encodeItem(value)
 	defer clear(raw)
 	if err := s.items.Add(name, raw); err != nil {
 		return err
 	}
-	if got, err := s.item(name); err != nil {
-		return err
-	} else if got != value {
-		return account.ErrCredentials
+	got, err := s.item(name)
+	if err == nil && got != value {
+		err = account.ErrCredentials
+	}
+	if err != nil {
+		return errors.Join(err, s.items.Delete(name))
 	}
 	return nil
 }
@@ -162,10 +182,10 @@ func (s *itemStore) Set(key, value string) error {
 			return err
 		}
 	}
-	if err := s.add(name, value); err != nil {
-		if g.count == 0 && last != "" {
-			_ = s.add(name, last)
-		}
+	if g.count > 0 {
+		last = "" // in the old format, which stays until the new item is there
+	}
+	if err := s.replace(name, value, last); err != nil {
 		return err
 	}
 	if g.count > 0 {
@@ -207,12 +227,17 @@ func (s *itemStore) cached(key string) (string, bool) {
 	now := time.Now()
 	wall := now.Round(0).Sub(c.read.Round(0))
 	fresh := now.Sub(c.read) < cacheFor && wall >= 0 && wall < cacheFor
-	modified, err := s.items.Modified(c.name)
-	if fresh && err == nil && modified.Equal(c.modified) {
+	for name, last := range c.items {
+		modified, err := s.items.Modified(name)
+		fresh = fresh && err == nil && modified.Equal(last)
+	}
+	if !c.old {
 		// An old version may have signed in again.
-		if _, err := s.items.Modified(key); c.name == key || errors.Is(err, mygo.ErrSecretNotFound) {
-			return c.value, true
-		}
+		_, err := s.items.Modified(key)
+		fresh = fresh && errors.Is(err, mygo.ErrSecretNotFound)
+	}
+	if fresh {
+		return c.value, true
 	}
 	s.forget(key)
 	return "", false

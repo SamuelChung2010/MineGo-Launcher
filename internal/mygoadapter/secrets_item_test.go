@@ -276,6 +276,30 @@ func TestItemStoreReplacesTheOldFormat(t *testing.T) {
 		}
 		k.want(t, k.openOld(), testKey, fakeSession("old"))
 
+		// Another process gets only part of it removed: what this one
+		// remembers is gone as well.
+		for part := range 2 {
+			k := start()
+			time.Sleep(time.Minute)
+			s := k.open()
+			k.want(t, s, testKey, fakeSession("old"))
+			n := 0
+			k.fail = func(op, key string) error {
+				if op == "delete" && key != testKey+itemSuffix {
+					if n++; part == 0 && key == testKey || part == 1 && n == 1 {
+						return errors.New("refused")
+					}
+				}
+				return nil
+			}
+			if err := k.open().Delete(testKey); err == nil {
+				t.Error("no error")
+			}
+			if _, err := s.Get(testKey); err == nil {
+				t.Error("used a login that is partly removed")
+			}
+		}
+
 		// Storing stops at every single step, as a failure and as a crash.
 		for step := 1; ; step++ {
 			k := start()
@@ -746,6 +770,43 @@ func TestItemStoreAfterAnOldVersionRemoved(t *testing.T) {
 				}
 			}
 		}
+	})
+}
+
+// A binding that could not be stored must not hold the name.
+func TestItemStoreFailedFirstSet(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		k := newFakeKeychain()
+		k.fail = func(op, _ string) error {
+			if op == "get" {
+				return errors.New("refused")
+			}
+			return nil
+		}
+		if err := k.open().Set(testKey, "a"); err == nil {
+			t.Error("no error")
+		}
+		if len(k.items) != 0 {
+			t.Errorf("%d items left", len(k.items))
+		}
+
+		// One that cannot be removed is not touched again.
+		k.fail = nil
+		if err := k.open().Set(testKey, "a"); err != nil {
+			t.Fatal(err)
+		}
+		deletes := 0
+		k.fail = func(op, _ string) error {
+			if op == "delete" {
+				deletes++
+				return errors.New("refused")
+			}
+			return nil
+		}
+		if err := k.open().Set(testKey, "b"); err == nil || deletes != 1 {
+			t.Errorf("Set: %v, tried to remove %d times", err, deletes)
+		}
+		k.want(t, k.open(), testKey, "a")
 	})
 }
 
