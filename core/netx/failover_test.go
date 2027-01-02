@@ -78,10 +78,6 @@ func TestFailover(t *testing.T) {
 			return resp, nil
 		}
 	}
-	wait := func(r *http.Request) (*http.Response, error) {
-		time.Sleep(failoverPause)
-		return nil, errors.New("no network")
-	}
 	for _, tc := range []struct {
 		name  string
 		steps []tripFunc
@@ -92,7 +88,7 @@ func TestFailover(t *testing.T) {
 		{"two stalled bodies", []tripFunc{body, body}, true},
 		{"success in between", []tripFunc{body, ok, body}, false},
 		{"error in between", []tripFunc{body, status, body}, false},
-		{"long ago", []tripFunc{body, wait, body}, false},
+		{"long ago", []tripFunc{body, nil, body}, false},
 		{"bad node, error, bad node", []tripFunc{node(headers), status, node(headers)}, false},
 		{"error status", []tripFunc{status, status, status}, false},
 		{"one bad node", []tripFunc{node(headers)}, false},
@@ -102,6 +98,10 @@ func TestFailover(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				f := NewFailover(nil)
 				for _, step := range tc.steps {
+					if step == nil { // Nothing happens for a long time.
+						time.Sleep(failoverPause)
+						continue
+					}
 					ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 					_ = fetch(ctx, &http.Client{Transport: f.Transport(step)}, mirror)
 					cancel()
@@ -205,8 +205,8 @@ func TestFailoverCallerDeadline(t *testing.T) {
 		down     bool
 	}{
 		{"moving data", moving, 29 * time.Second, false},
-		{"impatient caller", silent, 24 * time.Second, false},
-		{"silent host", silent, 26 * time.Second, true},
+		{"impatient caller", silent, 28 * time.Second, false},
+		{"silent host", silent, 30 * time.Second, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -224,4 +224,31 @@ func TestFailoverCallerDeadline(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A HEAD request is complete with its headers, however late they are.
+func TestFailoverHead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := NewFailover(nil)
+		stall := f.Transport(tripFunc(func(r *http.Request) (*http.Response, error) {
+			return respond(r, 200, &silentBody{ctx: r.Context()}), nil
+		}))
+		late := f.Transport(tripFunc(func(r *http.Request) (*http.Response, error) {
+			time.Sleep(failoverQuiet + time.Second/2)
+			return respond(r, 200, http.NoBody), nil
+		}))
+		_ = fetch(t.Context(), &http.Client{Transport: stall}, "https://mirror.test/a")
+		resp, err := (&http.Client{Transport: late}).Head("https://mirror.test/a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if f.Down("mirror.test") {
+			t.Error("a late HEAD response left the host down")
+		}
+		_ = fetch(t.Context(), &http.Client{Transport: stall}, "https://mirror.test/a")
+		if f.Down("mirror.test") {
+			t.Error("the HEAD response did not end the run of timeouts")
+		}
+	})
 }

@@ -107,6 +107,10 @@ func (s *service) Launch(id string) task.ID {
 			if err := checkManualJava(runtimeRequirement(game.version, s.platform), game.runtime); err != nil {
 				return fmt.Errorf("core: Java for %q: %w", id, err)
 			}
+			// Again, in case the version could not be resolved before.
+			if err := s.checkRosetta(ctx, platform.Platform{OS: s.platform.OS, Arch: game.runtime.Arch}); err != nil {
+				return err
+			}
 		}
 		// Preparation can take minutes. Recheck removal and expiry right before launch.
 		player, err := s.accounts.Player(ctx, cfg.MicrosoftID, cfg.OfflineName)
@@ -320,11 +324,6 @@ func (s *service) installVersion(h task.Handle, cfg settings.Settings, game stri
 			plan.Platform = &target
 		}
 		if len(result.Processors) > 0 {
-			// Only the plan tells whether the installer runs anything. Other
-			// versions install, and launching checks the Java they get.
-			if err := s.checkManualRosetta(ctx, cfg.JavaPath); err != nil {
-				return nil, err
-			}
 			plan.Generated = make(map[string]string)
 			for _, step := range result.Processors {
 				for path, hash := range step.Outputs {
@@ -333,11 +332,12 @@ func (s *service) installVersion(h task.Handle, cfg settings.Settings, game stri
 			}
 			plan.Process = func(ctx context.Context) error {
 				req := runtimeRequirement(parent, s.platform)
+				canRun := func() error { return s.checkManualRosetta(ctx, cfg.JavaPath) }
 				rt, err := s.ensureJava(h, req, cfg.JavaPath)
 				if err != nil {
-					return err
+					return cmp.Or(canRun(), err)
 				}
-				return runLoaderProcessors(h, rt.Java, cfg.GameRoot, temp, req.Platform, result.Processors)
+				return runLoaderProcessors(h, rt.Java, cfg.GameRoot, temp, req.Platform, result.Processors, canRun)
 			}
 		}
 		return plan, nil
@@ -402,7 +402,9 @@ func (l processorLog) Publish(e event.Event) {
 	}
 }
 
-func runLoaderProcessors(h task.Handle, javaPath, root, temp string, p platform.Platform, steps []modloader.Processor) error {
+// runLoaderProcessors runs the steps whose outputs are not in place yet. It asks
+// canRun first, and only then: reinstalling a loader may have nothing to run.
+func runLoaderProcessors(h task.Handle, javaPath, root, temp string, p platform.Platform, steps []modloader.Processor, canRun func() error) error {
 	ctx := h.Context()
 	h.SetStage("loader-processors")
 	runner := launch.NewRunner(processorLog{h}, launch.RunnerOptions{})
@@ -434,6 +436,9 @@ func runLoaderProcessors(h task.Handle, javaPath, root, temp string, p platform.
 		main, err := processorMain(step.Jar)
 		if err != nil {
 			return fmt.Errorf("core: main class of %q: %w", step.Jar, err)
+		}
+		if err := canRun(); err != nil {
+			return err
 		}
 		cp := strings.Join(classpath, p.ClasspathSeparator())
 		args := append([]string{"-Djava.io.tmpdir=" + temp, "-cp", cp, main}, step.Args...)

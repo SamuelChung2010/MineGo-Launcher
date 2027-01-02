@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/SamuelChung2010/MineGo/core/java"
 	"github.com/SamuelChung2010/MineGo/core/meta"
 	"github.com/SamuelChung2010/MineGo/core/modloader"
+	"github.com/SamuelChung2010/MineGo/core/netx"
 	"github.com/SamuelChung2010/MineGo/core/platform"
 	"github.com/SamuelChung2010/MineGo/core/settings"
 	"github.com/SamuelChung2010/MineGo/core/task"
@@ -183,6 +185,10 @@ func TestIntegrationRosettaMissing(t *testing.T) {
 	if err := e.s.SaveInstance(t.Context(), in); err != nil {
 		t.Fatal(err)
 	}
+	// The early check cannot tell while the version list is unavailable.
+	e.w.failNext(t, meta.DefaultManifestURL, 1)
+	e.w.failNext(t, netx.BMCLAPI.Candidates(meta.DefaultManifestURL)[0], 1)
+	check("launch after a failed lookup", e.s.Launch(in.ID), true)
 	before = e.w.requestsTotal()
 	check("launch with Intel Java", e.s.Launch(in.ID), true)
 	// A Java without metadata is judged by its file, as it cannot be run.
@@ -211,7 +217,19 @@ func TestIntegrationRosettaMissing(t *testing.T) {
 	if err := e.s.tasks.Wait(t.Context(), e.s.InstallGame(modern)); err != nil {
 		t.Errorf("install Forge that runs nothing: %v", err)
 	}
-	plan.Processors = []modloader.Processor{{}}
+	// Reinstalling finds the outputs of its programs in place.
+	ready, jar := filepath.Join(e.root, "libraries/ready"), filepath.Join(e.root, "libraries/run.jar")
+	putGameFile(t, e.root, "libraries/ready", "ready")
+	putGameFile(t, e.root, "libraries/run.jar", string(zipBytes(t, map[string]string{"META-INF/MANIFEST.MF": "Main-Class: test.Main\r\n\r\n"})))
+	plan.Processors = []modloader.Processor{{Jar: jar, Outputs: map[string]string{ready: sha1Hex([]byte("ready"))}}}
+	if err := e.s.tasks.Wait(t.Context(), e.s.InstallGame(modern)); err != nil {
+		t.Errorf("reinstall Forge: %v", err)
+	}
+	marker := filepath.Join(e.root, "versions", e.w.release.ID+"-forge-1", ".incomplete")
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("marker after reinstalling: %v", err)
+	}
+	plan.Processors = append(plan.Processors, modloader.Processor{Jar: jar})
 	check("install Forge with Intel Java", e.s.InstallGame(modern), true)
 	before = e.w.requestsTotal()
 	cfg.JavaPath = ""

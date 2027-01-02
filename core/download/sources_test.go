@@ -89,3 +89,24 @@ func TestQueueForRedirectedNodeGivesWay(t *testing.T) {
 		}
 	})
 }
+
+// A StallTimeout shorter than Failover's own patience counts as well.
+func TestShortStallIsReported(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "f")
+	synctest.Test(t, func(t *testing.T) {
+		f := netx.NewFailover(nil)
+		e := New(&http.Client{Transport: f.Transport(trip(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Host == "official.test" {
+				return reply(r, 200, "data"), nil
+			}
+			<-r.Context().Done()
+			return nil, context.Cause(r.Context())
+		}))}, Options{Sources: f, StallTimeout: 5 * time.Second})
+		if _, err := e.Fetch(t.Context(), []File{fileAt(path, "data", "https://mirror.test/f", "https://official.test/f")}, task.Nop(t.Context())); err != nil {
+			t.Fatal(err)
+		}
+		if !f.Down("mirror.test") || f.Down("official.test") {
+			t.Error("the stall was not counted against the mirror")
+		}
+	})
+}
