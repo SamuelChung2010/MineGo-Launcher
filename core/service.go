@@ -268,7 +268,9 @@ func (s *service) versionRepo() meta.Repository {
 }
 
 func (s *service) Versions(ctx context.Context) (*VersionList, error) {
-	repo := s.versionRepo()
+	s.mu.RLock()
+	root, repo := s.gameRoot, s.versions
+	s.mu.RUnlock()
 	m, err := repo.Manifest(ctx)
 	if err != nil {
 		return nil, err
@@ -276,6 +278,13 @@ func (s *service) Versions(ctx context.Context) (*VersionList, error) {
 	installed, err := repo.Installed(ctx)
 	if err != nil {
 		return nil, err
+	}
+	for i := range installed {
+		// The same answer InstallContent acts on. A damaged profile only
+		// leaves its own entry unidentified.
+		if game, loader, err := content.Game(root, installed[i].ID); err == nil {
+			installed[i].GameVersion, installed[i].Loader = game, string(loader)
+		}
 	}
 	return &VersionList{
 		LatestRelease:  m.Latest.Release,

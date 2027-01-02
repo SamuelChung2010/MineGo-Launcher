@@ -3,6 +3,7 @@ package core
 import (
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -21,6 +22,7 @@ import (
 	"github.com/SamuelChung2010/MineGo/core/event"
 	"github.com/SamuelChung2010/MineGo/core/instance"
 	"github.com/SamuelChung2010/MineGo/core/meta"
+	"github.com/SamuelChung2010/MineGo/core/modloader"
 	"github.com/SamuelChung2010/MineGo/core/netx"
 	"github.com/SamuelChung2010/MineGo/core/platform"
 	"github.com/SamuelChung2010/MineGo/core/settings"
@@ -266,6 +268,36 @@ func TestNewDownloadsThroughInjectedProxy(t *testing.T) {
 // request goes through deps.Proxy too. The manifest URL is https, so the
 // client asks the proxy for a tunnel; the test proxy refuses it, which keeps
 // the test off the network and makes Versions fail.
+// A renamed version keeps its loader: Versions reads it from the metadata.
+func TestVersionsIdentifiesRenamedLoaders(t *testing.T) {
+	s, root, deps := uninstallFixture(t)
+	putGameFile(t, root, "versions/1.20.1/1.20.1.json", `{"id":"1.20.1"}`)
+	for id, lib := range map[string]string{
+		"a": "net.fabricmc:fabric-loader:0.16.10", "b": "net.minecraftforge:fmlloader:1.20.1-47.3.0",
+		"c": "net.neoforged:forge:1.20.1-47.1.106", "d": "org.quiltmc:quilt-loader:0.26.0",
+		"e": "net.legacyfabric:intermediary:1.8.9", "f": "com.cleanroommc:cleanroom:0.7.21-alpha",
+	} {
+		putGameFile(t, root, "versions/"+id+"/"+id+".json", `{"inheritsFrom":"1.20.1","libraries":[{"name":"`+lib+`"}]}`)
+	}
+	putGameFile(t, root, "versions/loop/loop.json", `{"inheritsFrom":"loop"}`)
+	putGameFile(t, deps.Paths.Cache, "meta/version_manifest_v2.json", `{"versions":[]}`)
+	list, err := s.Versions(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, v := range list.Installed {
+		got[v.ID] = v.GameVersion + " " + v.Loader
+	}
+	want := map[string]string{
+		"1.20.1": "1.20.1 ", "a": "1.20.1 fabric", "b": "1.20.1 forge", "c": "1.20.1 neoforge", "d": "1.20.1 quilt",
+		"e": "1.20.1 " + string(modloader.LegacyFabric), "f": "1.12.2 cleanroom", "loop": " ",
+	}
+	if !maps.Equal(got, want) {
+		t.Fatalf("installed versions: %v, want %v", got, want)
+	}
+}
+
 func TestVersionsThroughInjectedProxy(t *testing.T) {
 	var seen []string
 	var mu sync.Mutex

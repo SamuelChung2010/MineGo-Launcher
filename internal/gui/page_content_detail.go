@@ -82,14 +82,25 @@ func countRequiredDependencies(deps []content.Dependency) int {
 	return n
 }
 
-// inferInstanceEnv infers the Minecraft game version and mod loader of an
-// instance from installed version metadata (InheritsFrom) and its VersionID.
+// inferInstanceEnv returns the Minecraft game version and mod loader of an
+// instance as Core read them from the installed version's metadata. Only when
+// Core could not does it guess from InheritsFrom and the VersionID, which
+// says nothing about the loader once the version has been renamed.
 func inferInstanceEnv(in instance.Instance, installed []meta.InstalledVersion) (gameVersion string, loader modloader.Kind) {
 	for _, iv := range installed {
-		if iv.ID == in.VersionID && iv.InheritsFrom != "" {
-			gameVersion = iv.InheritsFrom
-			break
+		if iv.ID != in.VersionID {
+			continue
 		}
+		// A standalone loader profile may not name its game version; Core
+		// then reports the version's own ID, and the name may say more.
+		if iv.GameVersion != "" && (iv.Loader == "" || iv.GameVersion != iv.ID) {
+			return iv.GameVersion, modloader.Kind(iv.Loader)
+		}
+		if iv.Loader != "" {
+			defer func() { loader = modloader.Kind(iv.Loader) }()
+		}
+		gameVersion = iv.InheritsFrom
+		break
 	}
 	vid := in.VersionID
 	lower := strings.ToLower(vid)
