@@ -1,0 +1,169 @@
+package netx
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+)
+
+type tripFunc func(*http.Request) (*http.Response, error)
+
+func (f tripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// silentBody sends its text and then nothing until the request ends.
+type silentBody struct {
+	ctx  context.Context
+	text string
+}
+
+func (b *silentBody) Read(p []byte) (int, error) {
+	if b.text != "" {
+		n := copy(p, b.text)
+		b.text = b.text[n:]
+		return n, nil
+	}
+	<-b.ctx.Done()
+	return 0, context.Cause(b.ctx)
+}
+func (b *silentBody) Close() error { return nil }
+
+func respond(r *http.Request, status int, body io.ReadCloser) *http.Response {
+	return &http.Response{StatusCode: status, Header: http.Header{}, Body: body, Request: r}
+}
+
+func fetch(ctx context.Context, c *http.Client, u string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	_, err = io.ReadAll(resp.Body)
+	return err
+}
+
+func TestFailover(t *testing.T) {
+	const mirror, official = "https://mirror.test/a", "https://official.test/a"
+	candidates := []string{mirror, official}
+	demoted := []string{official, mirror}
+	headers := func(r *http.Request) (*http.Response, error) {
+		<-r.Context().Done()
+		return nil, context.Cause(r.Context())
+	}
+	body := func(r *http.Request) (*http.Response, error) {
+		return respond(r, 200, &silentBody{ctx: r.Context(), text: "{"}), nil
+	}
+	ok := func(r *http.Request) (*http.Response, error) {
+		return respond(r, 200, io.NopCloser(strings.NewReader("{}"))), nil
+	}
+	status := func(r *http.Request) (*http.Response, error) {
+		return respond(r, 502, io.NopCloser(strings.NewReader("bad"))), nil
+	}
+	node := func(next tripFunc) tripFunc {
+		return func(r *http.Request) (*http.Response, error) {
+			if r.URL.Host != "mirror.test" {
+				return next(r)
+			}
+			resp := respond(r, 302, http.NoBody)
+			resp.Header.Set("Location", "https://node.test/a")
+			return resp, nil
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		steps []tripFunc
+		down  bool
+	}{
+		{"no answer", []tripFunc{headers}, true},
+		{"one stalled body", []tripFunc{body}, false},
+		{"two stalled bodies", []tripFunc{body, body}, true},
+		{"success in between", []tripFunc{body, ok, body}, false},
+		{"error status", []tripFunc{status, status, status}, false},
+		{"one bad node", []tripFunc{node(headers)}, false},
+		{"two bad nodes", []tripFunc{node(headers), node(body)}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := NewFailover(nil)
+				for _, step := range tc.steps {
+					ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+					_ = fetch(ctx, &http.Client{Transport: f.Transport(step)}, mirror)
+					cancel()
+				}
+				want := candidates
+				if tc.down {
+					want = demoted
+				}
+				if got := f.Order(candidates); !slices.Equal(got, want) {
+					t.Fatalf("order %v, want %v", got, want)
+				}
+				if f.Down("node.test") || f.Down("official.test") {
+					t.Error("blamed another host")
+				}
+				time.Sleep(failoverPause)
+				if got := f.Order(candidates); !slices.Equal(got, candidates) {
+					t.Errorf("order after the pause: %v", got)
+				}
+			})
+		})
+	}
+}
+
+func TestFailoverStalledBodyEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := NewFailover(nil)
+		c := &http.Client{Transport: f.Transport(tripFunc(func(r *http.Request) (*http.Response, error) {
+			return respond(r, 200, &silentBody{ctx: r.Context(), text: "{"}), nil
+		}))}
+		start := time.Now()
+		err := fetch(t.Context(), c, "https://mirror.test/a")
+		var timeout interface{ Timeout() bool }
+		if !errors.As(err, &timeout) || !timeout.Timeout() || time.Since(start) != failoverSilence {
+			t.Fatalf("stalled body: %v after %v", err, time.Since(start))
+		}
+	})
+}
+
+// A cancelled task says nothing about the host it was talking to.
+func TestFailoverIgnoresCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := NewFailover(nil)
+		c := &http.Client{Transport: f.Transport(tripFunc(func(r *http.Request) (*http.Response, error) {
+			<-r.Context().Done()
+			return nil, context.Cause(r.Context())
+		}))}
+		for range 3 {
+			ctx, cancel := context.WithCancel(t.Context())
+			time.AfterFunc(time.Second, cancel)
+			if err := fetch(ctx, c, "https://mirror.test/a"); err == nil {
+				t.Fatal("no error")
+			}
+		}
+		if f.Down("mirror.test") {
+			t.Fatal("cancellation counted as silence")
+		}
+	})
+}
+
+func TestFailoverMirror(t *testing.T) {
+	f := NewFailover(nil)
+	m := f.Mirror(NewBMCLAPI("https://mirror.test"))
+	const official = "https://libraries.minecraft.net/a.jar"
+	const mirrored = "https://mirror.test/maven/a.jar"
+	if got := m.Candidates(official); !slices.Equal(got, []string{mirrored, official}) {
+		t.Fatalf("healthy: %v", got)
+	}
+	f.timedOut("mirror.test", failoverStrikes)
+	if got := m.Candidates(official); !slices.Equal(got, []string{official, mirrored}) {
+		t.Fatalf("down: %v", got)
+	}
+}

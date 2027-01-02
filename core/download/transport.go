@@ -13,6 +13,9 @@ import (
 
 type largeFileKey struct{}
 
+// yieldKey marks a request whose file has another source to try.
+type yieldKey struct{}
+
 // Limit each actual HTTP hop, including redirects. Hold the slot until
 // the response body closes, and never charge queue time as a network stall.
 type transport struct {
@@ -118,14 +121,24 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithCancel(req.Context())
+	// The host may have gone silent while this request was queued for it.
+	if yield, _ := req.Context().Value(yieldKey{}).(bool); yield && t.opts.Sources != nil && t.opts.Sources.Down(req.URL.Host) {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		t.releaseLocked(host)
+		return nil, failure{"download.stall", true, errors.New("source stopped responding")}
+	}
+	// A timeout as the cause lets Sources tell a stall from a cancelled task.
+	ctx, cancelCause := context.WithCancelCause(req.Context())
+	cancel := func() { cancelCause(nil) }
+	stall := func() { cancelCause(context.DeadlineExceeded) }
 	done := sync.OnceFunc(func() {
 		cancel()
 		t.mu.Lock()
 		defer t.mu.Unlock()
 		t.releaseLocked(host)
 	})
-	timer := time.AfterFunc(t.opts.StallTimeout, cancel)
+	timer := time.AfterFunc(t.opts.StallTimeout, stall)
 	resp, err := t.next.RoundTrip(req.WithContext(ctx))
 	if !timer.Stop() {
 		if resp != nil && resp.Body != nil {
@@ -148,7 +161,7 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		resp.Body = http.NoBody
 	}
-	resp.Body = &watchedBody{ReadCloser: resp.Body, opts: t.opts, cancel: cancel, done: done}
+	resp.Body = &watchedBody{ReadCloser: resp.Body, opts: t.opts, stall: stall, cancel: cancel, done: done}
 	return resp, nil
 }
 
@@ -159,7 +172,8 @@ func stallError() error { return failure{"download.stall", true, errors.New("dow
 type watchedBody struct {
 	io.ReadCloser
 	opts    Options
-	cancel  context.CancelFunc
+	stall   func()
+	cancel  func()
 	done    func()
 	elapsed time.Duration
 	bytes   int64
@@ -167,7 +181,7 @@ type watchedBody struct {
 
 func (b *watchedBody) Read(p []byte) (int, error) {
 	start := time.Now()
-	timer := time.AfterFunc(b.opts.StallTimeout, b.cancel)
+	timer := time.AfterFunc(b.opts.StallTimeout, b.stall)
 	n, err := b.ReadCloser.Read(p)
 	if !timer.Stop() {
 		return n, stallError()

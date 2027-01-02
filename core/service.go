@@ -101,6 +101,7 @@ type service struct {
 
 	cacheDir string
 	client   *http.Client
+	mirror   netx.Mirror // BMCLAPI, behind the official source while it hangs
 	clock    event.Clock
 
 	// purge is purgeVersion; cleanup tracks the startup purge in the
@@ -160,11 +161,18 @@ func newService(deps Deps) (*service, error) {
 		client = c
 	}
 	clock := event.SystemClock{}
+	// One memory of silent hosts for metadata and downloads alike: what the
+	// version list learns about a hung mirror, the game files need not.
+	failover := netx.NewFailover(clock.Now)
+	observed := *client
+	observed.Transport = failover.Transport(client.Transport)
+	client = &observed
+	mirror := failover.Mirror(netx.BMCLAPI)
 	versions, err := meta.NewRepository(meta.RepoConfig{
 		Root:     cfg.GameRoot,
 		CacheDir: deps.Paths.Cache,
 		HTTP:     client,
-		Mirror:   netx.BMCLAPI,
+		Mirror:   mirror,
 		Now:      clock.Now,
 	})
 	if err != nil {
@@ -173,12 +181,13 @@ func newService(deps Deps) (*service, error) {
 	downloads := download.New(client, download.Options{
 		Retries:       downloadRetries,
 		HashCachePath: filepath.Join(deps.Paths.Cache, hashCacheFile),
+		Sources:       failover,
 	})
 	javaCache := filepath.Join(deps.Paths.Cache, "java")
 	mojangJava, err := java.NewMojangProvider(java.MojangConfig{
 		HTTP:      client,
 		Downloads: downloads,
-		Mirror:    netx.BMCLAPI,
+		Mirror:    mirror,
 		CacheDir:  javaCache,
 		Now:       clock.Now,
 	})
@@ -212,11 +221,11 @@ func newService(deps Deps) (*service, error) {
 		tasks:         versionTasks{task.NewManager(bus, task.Options{Clock: clock})},
 		downloads:     downloads,
 		providers: map[modloader.Kind]modloader.Provider{
-			modloader.LegacyFabric: modloader.NewLegacyFabric(client, netx.BMCLAPI),
-			modloader.Fabric:       modloader.NewFabric(client, netx.BMCLAPI),
-			modloader.Quilt:        modloader.NewQuilt(client, netx.BMCLAPI),
-			modloader.Forge:        modloader.NewForge(client, netx.BMCLAPI, downloads, deps.Platform),
-			modloader.NeoForge:     modloader.NewNeoForge(client, netx.BMCLAPI, downloads, deps.Platform),
+			modloader.LegacyFabric: modloader.NewLegacyFabric(client, mirror),
+			modloader.Fabric:       modloader.NewFabric(client, mirror),
+			modloader.Quilt:        modloader.NewQuilt(client, mirror),
+			modloader.Forge:        modloader.NewForge(client, mirror, downloads, deps.Platform),
+			modloader.NeoForge:     modloader.NewNeoForge(client, mirror, downloads, deps.Platform),
 			modloader.Cleanroom:    modloader.NewCleanroom(client, downloads, deps.Platform),
 		},
 		javas:              javas,
@@ -237,7 +246,7 @@ func newService(deps Deps) (*service, error) {
 		gameRoot:           cfg.GameRoot,
 		pendingSettingsErr: pendingErr,
 	}
-	svc.installer = versionInstaller{install.New(dynamicVersionRepo{s: svc}, downloads, client, netx.BMCLAPI), &svc.activity}
+	svc.installer = versionInstaller{install.New(dynamicVersionRepo{s: svc}, downloads, client, mirror), &svc.activity}
 	if pendingErr == nil {
 		svc.cleanupVersionTrash(cfg.GameRoot)
 	}
@@ -349,7 +358,7 @@ func (s *service) versionRepoForRoot(root string) (meta.Repository, error) {
 		Root:     clean,
 		CacheDir: s.cacheDir,
 		HTTP:     s.client,
-		Mirror:   netx.BMCLAPI,
+		Mirror:   s.mirror,
 		Now:      s.clock.Now,
 	})
 }
@@ -399,7 +408,7 @@ func (s *service) SaveSettings(cfg settings.Settings) error {
 			Root:     newRoot,
 			CacheDir: s.cacheDir,
 			HTTP:     s.client,
-			Mirror:   netx.BMCLAPI,
+			Mirror:   s.mirror,
 			Now:      s.clock.Now,
 		})
 		if err != nil {

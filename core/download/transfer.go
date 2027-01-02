@@ -70,11 +70,16 @@ func (e *engine) download(ctx context.Context, f File, m *meter) (string, error)
 	var errs []error
 	for round := 0; len(sources) > 0; round++ {
 		var retry []string
-		for _, raw := range sources {
+		if e.opts.Sources != nil {
+			sources = e.opts.Sources.Order(sources)
+		}
+		for i, raw := range sources {
 			if err := ctx.Err(); err != nil {
 				return "", err
 			}
 			c := loadPartial(f, raw)
+			// The last source has nothing to give way to.
+			ctx := context.WithValue(ctx, yieldKey{}, i < len(sources)-1)
 			restart, err := e.attempt(ctx, f, raw, c, m)
 			if restart && ctx.Err() == nil {
 				// A rejected suffix must not strand an otherwise usable source.
