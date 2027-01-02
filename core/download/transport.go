@@ -145,17 +145,14 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		t.releaseLocked(host)
 		return nil, errYield
 	}
-	// The deadline as the cause tells Sources a stall from a cancelled task.
-	ctx, cancelCause := context.WithCancelCause(req.Context())
-	cancel := func() { cancelCause(nil) }
-	stall := func() { cancelCause(context.DeadlineExceeded) }
+	ctx, cancel := context.WithCancel(req.Context())
 	done := sync.OnceFunc(func() {
 		cancel()
 		t.mu.Lock()
 		defer t.mu.Unlock()
 		t.releaseLocked(host)
 	})
-	timer := time.AfterFunc(t.opts.StallTimeout, stall)
+	timer := time.AfterFunc(t.opts.StallTimeout, cancel)
 	resp, err := t.next.RoundTrip(req.WithContext(ctx))
 	if !timer.Stop() {
 		if resp != nil && resp.Body != nil {
@@ -178,7 +175,7 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		resp.Body = http.NoBody
 	}
-	resp.Body = &watchedBody{ReadCloser: resp.Body, opts: t.opts, stall: stall, cancel: cancel, done: done}
+	resp.Body = &watchedBody{ReadCloser: resp.Body, opts: t.opts, cancel: cancel, done: done}
 	return resp, nil
 }
 
@@ -189,8 +186,7 @@ func stallError() error { return failure{"download.stall", true, errors.New("dow
 type watchedBody struct {
 	io.ReadCloser
 	opts    Options
-	stall   func()
-	cancel  func()
+	cancel  context.CancelFunc
 	done    func()
 	elapsed time.Duration
 	bytes   int64
@@ -198,7 +194,7 @@ type watchedBody struct {
 
 func (b *watchedBody) Read(p []byte) (int, error) {
 	start := time.Now()
-	timer := time.AfterFunc(b.opts.StallTimeout, b.stall)
+	timer := time.AfterFunc(b.opts.StallTimeout, b.cancel)
 	n, err := b.ReadCloser.Read(p)
 	if !timer.Stop() {
 		return n, stallError()

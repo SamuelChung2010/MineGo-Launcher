@@ -78,6 +78,10 @@ func TestFailover(t *testing.T) {
 			return resp, nil
 		}
 	}
+	wait := func(r *http.Request) (*http.Response, error) {
+		time.Sleep(failoverPause)
+		return nil, errors.New("no network")
+	}
 	for _, tc := range []struct {
 		name  string
 		steps []tripFunc
@@ -87,6 +91,9 @@ func TestFailover(t *testing.T) {
 		{"one stalled body", []tripFunc{body}, false},
 		{"two stalled bodies", []tripFunc{body, body}, true},
 		{"success in between", []tripFunc{body, ok, body}, false},
+		{"error in between", []tripFunc{body, status, body}, false},
+		{"long ago", []tripFunc{body, wait, body}, false},
+		{"bad node, error, bad node", []tripFunc{node(headers), status, node(headers)}, false},
 		{"error status", []tripFunc{status, status, status}, false},
 		{"one bad node", []tripFunc{node(headers)}, false},
 		{"two bad nodes", []tripFunc{node(headers), node(body)}, true},
@@ -95,7 +102,7 @@ func TestFailover(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				f := NewFailover(nil)
 				for _, step := range tc.steps {
-					ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+					ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 					_ = fetch(ctx, &http.Client{Transport: f.Transport(step)}, mirror)
 					cancel()
 				}
@@ -198,8 +205,8 @@ func TestFailoverCallerDeadline(t *testing.T) {
 		down     bool
 	}{
 		{"moving data", moving, 29 * time.Second, false},
-		{"impatient caller", silent, 5 * time.Second, false},
-		{"silent host", silent, 29 * time.Second, true},
+		{"impatient caller", silent, 24 * time.Second, false},
+		{"silent host", silent, 26 * time.Second, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

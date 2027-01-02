@@ -64,6 +64,24 @@ func (s *service) checkManualRosetta(ctx context.Context, path string) error {
 	return nil
 }
 
+// checkLaunchRosetta looks at a Java chosen for version id before the game is
+// repaired. It stays silent where Rosetta would not make that Java usable, as
+// for Cleanroom; the checks for that say which Java to choose.
+func (s *service) checkLaunchRosetta(ctx context.Context, root, id, path string) error {
+	if path == "" || !s.noRosetta(ctx) {
+		return nil
+	}
+	repo, err := s.versionRepoForRoot(root)
+	if err != nil {
+		return err
+	}
+	// What cannot be resolved is reported by the preparation that follows.
+	if v, err := repo.Resolve(ctx, id); err != nil || isCleanroom(v) {
+		return ctx.Err()
+	}
+	return s.checkManualRosetta(ctx, path)
+}
+
 // intelOnly reports whether path is a macOS program for Intel alone; a
 // universal one is not a thin Mach-O file.
 func intelOnly(path string) bool {
@@ -81,12 +99,6 @@ func (s *service) checkInstallRosetta(ctx context.Context, cfg settings.Settings
 	// Cleanroom runs 1.12.2 on a native Java.
 	if loader == modloader.Cleanroom || !s.noRosetta(ctx) {
 		return nil
-	}
-	// Their installers run programs on the chosen Java.
-	if loader == modloader.Forge || loader == modloader.NeoForge {
-		if err := s.checkManualRosetta(ctx, cfg.JavaPath); err != nil {
-			return err
-		}
 	}
 	repo, err := s.versionRepoForRoot(cfg.GameRoot)
 	if err != nil {

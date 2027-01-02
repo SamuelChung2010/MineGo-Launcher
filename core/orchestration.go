@@ -96,7 +96,7 @@ func (s *service) Launch(id string) task.ID {
 			memory = cfg.MaxMemoryMB
 		}
 		// An Intel Java may also be chosen for a version with native libraries.
-		if err := s.checkManualRosetta(ctx, path); err != nil {
+		if err := s.checkLaunchRosetta(ctx, cfg.GameRoot, in.VersionID, path); err != nil {
 			return err
 		}
 		game, err := s.prepare(h, cfg.GameRoot, in.VersionID, path)
@@ -170,11 +170,15 @@ func (s *service) prepare(h task.Handle, root, id, path string) (preparedGame, e
 	return game, ctx.Err()
 }
 
+func isCleanroom(v *meta.ClientJSON) bool {
+	return v.MainClass == "top.outlands.foundation.boot.Foundation" && v.InheritsFrom == "1.12.2"
+}
+
 // Manual Java selection normally overrides the manifest. Cleanroom requires
 // at least the declared major and the architecture of its native libraries.
 func (s *service) gameJava(h task.Handle, v *meta.ClientJSON, path string) (java.Runtime, error) {
 	req := runtimeRequirement(v, s.platform)
-	if path != "" && v.MainClass == "top.outlands.foundation.boot.Foundation" && v.InheritsFrom == "1.12.2" {
+	if path != "" && isCleanroom(v) {
 		return s.manualCleanroomJava(h, req, path)
 	}
 	return s.ensureJava(h, req, path)
@@ -316,6 +320,11 @@ func (s *service) installVersion(h task.Handle, cfg settings.Settings, game stri
 			plan.Platform = &target
 		}
 		if len(result.Processors) > 0 {
+			// Only the plan tells whether the installer runs anything. Other
+			// versions install, and launching checks the Java they get.
+			if err := s.checkManualRosetta(ctx, cfg.JavaPath); err != nil {
+				return nil, err
+			}
 			plan.Generated = make(map[string]string)
 			for _, step := range result.Processors {
 				for path, hash := range step.Outputs {

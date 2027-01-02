@@ -14,19 +14,20 @@ import (
 )
 
 const (
+	// failoverQuiet is the silence that counts against a host. Counting it
+	// while it lasts leaves no doubt why a request ended: a caller's deadline
+	// or cancellation says nothing by itself. It is below the 30 s that
+	// callers, the download engine and http.Transport wait.
+	failoverQuiet = 25 * time.Second
 	// failoverSilence is how long a response body may stay silent. It equals
 	// NewClient's default wait for response headers.
 	failoverSilence = 30 * time.Second
 	// failoverPause is how long a host that stopped answering goes last.
 	// Trying it again costs one silence, so this is long in comparison.
 	failoverPause = 10 * time.Minute
-	// failoverStrikes is how many transfers in a row must time out before a
+	// failoverStrikes is how many requests in a row must go silent before a
 	// host goes last. One may be a single bad node behind a mirror.
 	failoverStrikes = 2
-	// failoverQuiet is the silence that counts when a caller's own deadline
-	// ends a request. It is below the 30 s deadlines of the metadata
-	// requests; a deadline that cuts off moving data blames nobody.
-	failoverQuiet = 20 * time.Second
 )
 
 // Failover remembers hosts that stopped answering and moves them behind the
@@ -35,7 +36,7 @@ const (
 // that is the only one left is still tried.
 //
 // Transport observes requests, Mirror and Order apply what it learned. Only
-// timeouts count; an HTTP error is an answer, and costs no waiting. The zero
+// silence counts; an HTTP error is an answer, and costs no waiting. The zero
 // value is ready to use.
 type Failover struct {
 	now func() time.Time // nil is time.Now
@@ -46,6 +47,7 @@ type Failover struct {
 
 type hostHealth struct {
 	strikes int
+	last    time.Time // of the latest strike; an old one is forgotten
 	until   time.Time
 }
 
@@ -87,10 +89,14 @@ func (f *Failover) Order(urls []string) []string {
 func (f *Failover) timedOut(host string, strikes int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	now := f.time()
 	h := f.hosts[host]
-	h.strikes += strikes
+	if now.Sub(h.last) >= failoverPause {
+		h.strikes = 0
+	}
+	h.strikes, h.last = h.strikes+strikes, now
 	if h.strikes >= failoverStrikes {
-		h = hostHealth{until: f.time().Add(failoverPause)}
+		h = hostHealth{until: now.Add(failoverPause)}
 	}
 	if f.hosts == nil {
 		f.hosts = make(map[string]hostHealth)
@@ -146,19 +152,28 @@ func (t failoverTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		first = first.Response.Request
 	}
 	host := hostKey(first.URL)
+	strikes := 1
+	if first == r { // The host itself is silent, not one of its nodes.
+		strikes = failoverStrikes
+	}
 	ctx, cancel := context.WithCancelCause(r.Context())
-	start := time.Now()
+	quiet := time.AfterFunc(failoverQuiet, func() { t.f.timedOut(host, strikes) })
 	resp, err := t.next.RoundTrip(r.WithContext(ctx))
+	counted := !quiet.Stop()
 	if err != nil {
-		if timedOut(ctx, err, time.Since(start)) {
-			strikes := 1
-			if first == r { // The host itself is silent, not one of its nodes.
-				strikes = failoverStrikes
-			}
+		// Shorter limits, such as the dialer's, end a request with a timeout
+		// of their own.
+		var ne net.Error
+		if !counted && ctx.Err() == nil && errors.As(err, &ne) && ne.Timeout() {
 			t.f.timedOut(host, strikes)
 		}
 		cancel(nil)
 		return nil, err
+	}
+	success := resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusPartialContent
+	if !success && (resp.StatusCode < 300 || resp.StatusCode > 399) {
+		// An error is an answer as well. A redirect is not yet one.
+		t.f.answered(host)
 	}
 	// The next hop's request points at this response's request.
 	resp.Request = r
@@ -166,54 +181,30 @@ func (t failoverTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		cancel(nil)
 		return resp, nil
 	}
-	resp.Body = &failoverBody{ReadCloser: resp.Body, f: t.f, host: host, ctx: ctx, cancel: cancel,
-		complete: resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusPartialContent}
+	resp.Body = &failoverBody{ReadCloser: resp.Body, f: t.f, host: host, ctx: ctx, cancel: cancel, success: success}
 	return resp, nil
-}
-
-// timedOut reports whether err came from the host's silence, which lasted for
-// quiet when the request ended, and not from a caller that gave up.
-func timedOut(ctx context.Context, err error, quiet time.Duration) bool {
-	var ne net.Error
-	switch cause := context.Cause(ctx); {
-	case cause == nil:
-		return errors.As(err, &ne) && ne.Timeout()
-	case errors.Is(cause, silentError{}):
-		return true
-	default:
-		return errors.Is(cause, context.DeadlineExceeded) && quiet >= failoverQuiet
-	}
 }
 
 type failoverBody struct {
 	io.ReadCloser
-	f        *Failover
-	host     string
-	ctx      context.Context
-	cancel   context.CancelCauseFunc
-	complete bool // reading to the end is a successful transfer
-	reported bool
+	f       *Failover
+	host    string
+	ctx     context.Context
+	cancel  context.CancelCauseFunc
+	success bool // reading to the end completes a transfer
+	counted sync.Once
 }
 
 func (b *failoverBody) Read(p []byte) (int, error) {
-	start := time.Now()
-	timer := time.AfterFunc(failoverSilence, func() { b.cancel(silentError{}) })
+	quiet := time.AfterFunc(failoverQuiet, func() { b.counted.Do(func() { b.f.timedOut(b.host, 1) }) })
+	silent := time.AfterFunc(failoverSilence, func() { b.cancel(silentError{}) })
 	n, err := b.ReadCloser.Read(p)
-	timer.Stop()
-	if err == nil || b.reported {
-		return n, err
-	}
-	b.reported = true
-	switch {
-	case err == io.EOF:
-		if b.complete {
-			b.f.answered(b.host)
-		}
-	case timedOut(b.ctx, err, time.Since(start)):
-		b.f.timedOut(b.host, 1)
-		if errors.Is(context.Cause(b.ctx), silentError{}) {
-			err = silentError{}
-		}
+	quiet.Stop()
+	silent.Stop()
+	if err == io.EOF && b.success {
+		b.f.answered(b.host)
+	} else if err != nil && errors.Is(context.Cause(b.ctx), silentError{}) {
+		err = silentError{}
 	}
 	return n, err
 }
