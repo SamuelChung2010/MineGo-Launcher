@@ -178,7 +178,11 @@ func TestRealKeychainPlantedItem(t *testing.T) {
 	if got, err := s.Get("k"); err != nil || got != "fake login" {
 		t.Fatalf("Get = %q, %v", got, err)
 	}
-	if got, err := read(); err == nil {
-		t.Errorf("another program reads the login: %q", got)
+	// It is refused, or waits for a password that nobody types.
+	got, err := read()
+	var exit *exec.ExitError
+	if err == nil || got != "" || !errors.As(err, &exit) {
+		t.Fatalf("another program reads the login: %q, %v", got, err)
 	}
+	t.Logf("another program: %v %s", err, exit.Stderr)
 }
