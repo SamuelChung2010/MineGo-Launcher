@@ -82,7 +82,8 @@ func (s *service) Launch(id string) task.ID {
 		} else if err != nil {
 			return fmt.Errorf("core: load instance %q: %w", id, err)
 		}
-		if _, err := s.accounts.Player(ctx, cfg.MicrosoftID, cfg.OfflineName); err != nil {
+		checked, err := s.accounts.Player(ctx, cfg.MicrosoftID, cfg.OfflineName)
+		if err != nil {
 			return err
 		}
 		dir, err := instance.GameDir(cfg.GameRoot, in)
@@ -118,6 +119,9 @@ func (s *service) Launch(id string) task.ID {
 		player, err := s.accounts.Player(ctx, cfg.MicrosoftID, cfg.OfflineName)
 		if err != nil {
 			return err
+		}
+		if player.Owner != checked.Owner {
+			return errors.New("离线名的所属账户刚刚变了，请重新点启动")
 		}
 		h.SetStage("launch")
 		cmd, err := s.commands.Build(game.version, game.platform, launch.Options{
