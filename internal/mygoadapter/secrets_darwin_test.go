@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -46,14 +47,19 @@ func TestKeychainQuery(t *testing.T) {
 // The real keychain, on GitHub's throwaway machines only: elsewhere it would
 // ask the user for a password.
 func TestRealKeychain(t *testing.T) {
-	if os.Getenv("GITHUB_ACTIONS") != "true" {
+	if os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("RUNNER_ENVIRONMENT") != "github-hosted" {
 		t.Skip("uses the login keychain")
 	}
 	service := "io.github.samuelchung2010.minego.test." + rand.Text()
 	m := mygo.Secrets.Service(service)
 	c := keychain{m, service}
-	s := newItemStore(m, c)
-	t.Cleanup(func() { _ = s.Delete("k") })
+	lock := filepath.Join(t.TempDir(), "lock")
+	s := newItemStore(m, c, func() (func(), error) { return fileLock(lock, time.Second) })
+	t.Cleanup(func() {
+		if err := s.Delete("k"); err != nil {
+			t.Error(err)
+		}
+	})
 
 	if _, err := c.Modified("k"); !errors.Is(err, mygo.ErrSecretNotFound) {
 		t.Fatalf("a missing item: %v", err)
@@ -83,5 +89,28 @@ func TestRealKeychain(t *testing.T) {
 	}
 	if _, err := c.Modified("k" + itemSuffix); !errors.Is(err, mygo.ErrSecretNotFound) {
 		t.Errorf("after Delete: %v", err)
+	}
+}
+
+func TestFileLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "new", "lock")
+	unlock, err := fileLock(path, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fileLock(path, 0); err == nil {
+		t.Error("locked twice")
+	}
+	done := make(chan error, 1)
+	go func() {
+		again, err := fileLock(path, time.Minute)
+		if err == nil {
+			again()
+		}
+		done <- err
+	}()
+	unlock()
+	if err := <-done; err != nil {
+		t.Errorf("after unlock: %v", err)
 	}
 }

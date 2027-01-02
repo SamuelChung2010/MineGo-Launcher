@@ -1,6 +1,7 @@
 package mygoadapter
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -47,6 +48,7 @@ type itemBackend interface {
 type itemStore struct {
 	old   secretStore
 	items itemBackend
+	lock  func() (unlock func(), err error)
 
 	mu    sync.Mutex
 	cache map[string]*cachedItem
@@ -55,68 +57,85 @@ type itemStore struct {
 type cachedItem struct {
 	value    string
 	modified time.Time
+	read     time.Time
 	expiry   *time.Timer
 }
 
-func newItemStore(old backend, items itemBackend) *itemStore {
-	return &itemStore{old: secretStore{old}, items: items, cache: make(map[string]*cachedItem)}
+// newItemStore's lock keeps other processes out until unlock: one that took
+// over an old login it had read before could bring back an account that
+// another has just removed.
+func newItemStore(old backend, items itemBackend, lock func() (unlock func(), err error)) *itemStore {
+	return &itemStore{old: secretStore{old}, items: items, lock: lock, cache: make(map[string]*cachedItem)}
 }
 
 func (s *itemStore) Get(key string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	unlock, err := s.lock()
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 	if value, ok := s.cached(key); ok {
 		return value, nil
 	}
-	value, err := s.read(key)
-	if errors.Is(err, account.ErrCredentials) {
-		// Another MineGo may have taken the old format over meanwhile.
-		value, err = s.read(key)
-	}
-	return value, err
-}
-
-func (s *itemStore) read(key string) (string, error) {
 	start := time.Now()
 	modified, modErr := s.items.Modified(key + itemSuffix)
-	raw, err := s.items.Get(key + itemSuffix)
-	found := err == nil
-	if err != nil && !errors.Is(err, mygo.ErrSecretNotFound) {
-		return "", err
-	}
-	replaces, value, valid := decodeItem(raw)
-	g, err := s.old.current(key) // no prompt when there is none
+	st, err := s.state(key)
 	if err != nil {
 		return "", err
 	}
 	switch {
-	case g.count == 0 && !found:
-		return "", account.ErrNotFound
-	case g.count == 0 && !valid:
-		return "", account.ErrCredentials
-	case g.count == 0:
-		// Changed in the same second as it was read, it would look unchanged.
-		if modErr == nil && start.Sub(modified) >= timeSlack {
-			s.remember(key, value, modified)
+	case st.useOld:
+		value, err := s.old.read(st.old)
+		if err != nil {
+			return "", err
 		}
+		// Until this succeeds the old format stays in use.
+		_ = s.replace(key, st.old, value)
 		return value, nil
-	case valid && replaces == nonceOf(key, g):
-		_ = s.removeOld(key, g) // tried again next time
-		return value, nil
+	case !st.found:
+		return "", account.ErrNotFound
+	case !st.valid:
+		return "", account.ErrCredentials
+	case st.old.count > 0:
+		_ = s.removeOld(key, st.old) // tried again next time
+	case modErr == nil && start.Sub(modified) >= timeSlack:
+		// Changed in the same second as it was read, it would look unchanged.
+		s.remember(key, st.value, modified, start)
 	}
-	value, err = s.old.read(g)
-	if err != nil {
-		return "", err
+	return st.value, nil
+}
+
+// itemState is what both formats hold for a key.
+type itemState struct {
+	found, valid bool // the record is there, and intact
+	value        string
+	old          generation // count is 0 without one
+	useOld       bool       // old counts, not the record
+}
+
+func (s *itemStore) state(key string) (itemState, error) {
+	raw, err := s.items.Get(key + itemSuffix)
+	if err != nil && !errors.Is(err, mygo.ErrSecretNotFound) {
+		return itemState{}, err
 	}
-	// Until this succeeds the old format stays in use.
-	_ = s.replace(key, g, value)
-	return value, nil
+	defer clear(raw)
+	st := itemState{found: err == nil}
+	var replaces string
+	replaces, st.value, st.valid = decodeItem(raw)
+	if st.old, err = s.old.current(key); err != nil { // no prompt when there is none
+		return itemState{}, err
+	}
+	st.useOld = st.old.count > 0 && !(st.valid && replaces == nonceOf(key, st.old))
+	return st, nil
 }
 
 // replace writes the record and removes generation g, if there is one, once
 // the record reads back the same.
 func (s *itemStore) replace(key string, g generation, value string) error {
 	raw := encodeItem(nonceOf(key, g), value)
+	defer clear(raw)
 	if err := s.items.Set(key+itemSuffix, raw); err != nil {
 		return err
 	}
@@ -127,7 +146,8 @@ func (s *itemStore) replace(key string, g generation, value string) error {
 	if err != nil {
 		return err
 	}
-	if string(back) != string(raw) {
+	defer clear(back)
+	if !bytes.Equal(back, raw) {
 		return account.ErrCredentials // its checksum is wrong, so g still counts
 	}
 	_ = s.removeOld(key, g) // the record counts now; Get tries again
@@ -149,6 +169,11 @@ func (s *itemStore) Set(key, value string) error {
 	if len(value) == 0 || len(value) > 64*mygo.MaxSecretSize {
 		return account.ErrCredentials
 	}
+	unlock, err := s.lock()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	g, err := s.old.current(key)
 	if err != nil {
 		return err
@@ -156,14 +181,31 @@ func (s *itemStore) Set(key, value string) error {
 	return s.replace(key, g, value)
 }
 
-// Delete removes the old format first: left alone, it would bring the account
-// back.
+// Delete removes what does not count first. Were it interrupted in the other
+// order, an earlier login would come back.
 func (s *itemStore) Delete(key string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.forget(key)
-	if err := s.old.Delete(key); err != nil {
+	unlock, err := s.lock()
+	if err != nil {
 		return err
+	}
+	defer unlock()
+	st, err := s.state(key)
+	if err != nil {
+		return err
+	}
+	if st.useOld {
+		if err := s.items.Delete(key + itemSuffix); err != nil {
+			return err
+		}
+		return s.old.Delete(key)
+	}
+	if st.old.count > 0 {
+		if err := s.removeOld(key, st.old); err != nil {
+			return err
+		}
 	}
 	return s.items.Delete(key + itemSuffix)
 }
@@ -175,8 +217,13 @@ func (s *itemStore) cached(key string) (string, bool) {
 	if c == nil {
 		return "", false
 	}
+	// The timer can be late, and stands still while the computer sleeps. So
+	// does one of the two clocks.
+	now := time.Now()
+	wall := now.Round(0).Sub(c.read.Round(0))
+	fresh := now.Sub(c.read) < cacheFor && wall >= 0 && wall < cacheFor
 	modified, err := s.items.Modified(key + itemSuffix)
-	if err == nil && modified.Equal(c.modified) {
+	if fresh && err == nil && modified.Equal(c.modified) {
 		// An old version may have signed in again.
 		if _, err := s.items.Modified(key); errors.Is(err, mygo.ErrSecretNotFound) {
 			return c.value, true
@@ -186,9 +233,9 @@ func (s *itemStore) cached(key string) (string, bool) {
 	return "", false
 }
 
-func (s *itemStore) remember(key, value string, modified time.Time) {
+func (s *itemStore) remember(key, value string, modified, read time.Time) {
 	s.forget(key)
-	c := &cachedItem{value: value, modified: modified}
+	c := &cachedItem{value: value, modified: modified, read: read}
 	c.expiry = time.AfterFunc(cacheFor, func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()

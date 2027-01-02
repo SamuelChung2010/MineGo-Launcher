@@ -29,6 +29,8 @@ type fakeKeychain struct {
 	attrErr error
 	// garble changes what is stored.
 	garble func([]byte) []byte
+	// process is the lock between processes.
+	process chan struct{}
 }
 
 type fakeItem struct {
@@ -103,10 +105,17 @@ type newSide struct{ *fakeKeychain }
 
 func (k newSide) Set(key string, value []byte) error { return k.set(key, value) }
 
-func newFakeKeychain() *fakeKeychain { return &fakeKeychain{items: make(map[string]fakeItem)} }
+func newFakeKeychain() *fakeKeychain {
+	return &fakeKeychain{process: make(chan struct{}, 1), items: make(map[string]fakeItem)}
+}
 
 // open is MineGo's new version starting, openOld v0.5.0.
-func (k *fakeKeychain) open() *itemStore     { return newItemStore(oldSide{k}, newSide{k}) }
+func (k *fakeKeychain) open() *itemStore {
+	return newItemStore(oldSide{k}, newSide{k}, func() (func(), error) {
+		k.process <- struct{}{}
+		return func() { <-k.process }, nil
+	})
+}
 func (k *fakeKeychain) openOld() secretStore { return secretStore{oldSide{k}} }
 
 func (k *fakeKeychain) want(t *testing.T, s account.SecretStore, key, want string) {
@@ -155,7 +164,7 @@ func TestItemStoreTakesTheOldFormatOver(t *testing.T) {
 		if err := old.openOld().Set(testKey, fakeSession("old")); err != nil {
 			t.Fatal(err)
 		}
-		k := &fakeKeychain{items: maps.Clone(old.items)}
+		k := &fakeKeychain{process: make(chan struct{}, 1), items: maps.Clone(old.items)}
 		k.want(t, k.open(), testKey, fakeSession("old"))
 		if len(k.items) != 1 {
 			t.Errorf("%d items after the takeover", len(k.items))
@@ -164,7 +173,7 @@ func TestItemStoreTakesTheOldFormatOver(t *testing.T) {
 
 		// Stop at every single step, as a failure and as a crash.
 		for step := 1; ; step++ {
-			k := &fakeKeychain{items: maps.Clone(old.items)}
+			k := &fakeKeychain{process: make(chan struct{}, 1), items: maps.Clone(old.items)}
 			n, stopped := 0, false
 			k.fail = func(op, _ string) error {
 				if op != "get" {
@@ -192,7 +201,7 @@ func TestItemStoreTakesTheOldFormatOver(t *testing.T) {
 		}
 
 		// What was stored is not what was written.
-		k = &fakeKeychain{items: maps.Clone(old.items), garble: func(b []byte) []byte { return b[:len(b)-1] }}
+		k = &fakeKeychain{process: make(chan struct{}, 1), items: maps.Clone(old.items), garble: func(b []byte) []byte { return b[:len(b)-1] }}
 		k.want(t, k.open(), testKey, fakeSession("old"))
 		if _, ok := k.items[testKey]; !ok {
 			t.Error("removed the old login without a good copy")
@@ -249,39 +258,105 @@ func TestItemStoreAfterADowngrade(t *testing.T) {
 // A removal that stops anywhere reports it, and never leaves an older login
 // in place of the current one.
 func TestItemStoreInterruptedRemoval(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		for step := 1; ; step++ {
-			k := newFakeKeychain()
-			s := k.open()
-			if err := s.Set(testKey, fakeSession("new")); err != nil {
-				t.Fatal(err)
-			}
-			if err := k.openOld().Set(testKey, fakeSession("newer")); err != nil {
-				t.Fatal(err)
-			}
-			n := 0
+	t.Run("old format counts", func(t *testing.T) {
+		interruptRemoval(t, "current", func(k *fakeKeychain) error {
+			return errors.Join(k.open().Set(testKey, fakeSession("older")), k.openOld().Set(testKey, fakeSession("current")))
+		})
+	})
+	t.Run("record counts", func(t *testing.T) {
+		interruptRemoval(t, "current", func(k *fakeKeychain) error {
+			err := k.openOld().Set(testKey, fakeSession("older"))
 			k.fail = func(op, _ string) error {
 				if op == "delete" {
-					if n++; n == step {
-						return errors.New("refused")
-					}
+					return errors.New("refused")
 				}
 				return nil
 			}
-			err := s.Delete(testKey)
-			if n < step {
-				if err != nil || len(k.items) != 0 {
-					t.Errorf("Delete: %v, %d items left", err, len(k.items))
+			return errors.Join(err, k.open().Set(testKey, fakeSession("current")))
+		})
+	})
+}
+
+func interruptRemoval(t *testing.T, current string, prepare func(*fakeKeychain) error) {
+	t.Helper()
+	for step := 1; ; step++ {
+		k := newFakeKeychain()
+		if err := prepare(k); err != nil {
+			t.Fatal(err)
+		}
+		s := k.open()
+		n := 0
+		k.fail = func(op, _ string) error {
+			if op == "delete" {
+				if n++; n == step {
+					return errors.New("refused")
 				}
-				return
 			}
-			if err == nil {
-				t.Errorf("step %d: no error", step)
+			return nil
+		}
+		err := s.Delete(testKey)
+		if n < step {
+			if err != nil || len(k.items) != 0 {
+				t.Errorf("Delete: %v, %d items left", err, len(k.items))
 			}
-			k.fail = nil
-			if err := s.Delete(testKey); err != nil || len(k.items) != 0 {
-				t.Errorf("step %d again: %v, %d items left", step, err, len(k.items))
+			return
+		}
+		if err == nil {
+			t.Errorf("step %d: no error", step)
+		}
+		k.fail = nil
+		if got, err := k.open().Get(testKey); err == nil && got != fakeSession(current) {
+			t.Errorf("step %d: an earlier login is back: %.20s", step, got)
+		}
+		if err := s.Delete(testKey); err != nil || len(k.items) != 0 {
+			t.Errorf("step %d again: %v, %d items left", step, err, len(k.items))
+		}
+	}
+}
+
+// One process takes the old login over while another removes or changes it.
+func TestItemStoreBetweenProcesses(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, change := range []string{"remove", "refresh"} {
+			k := newFakeKeychain()
+			if err := k.openOld().Set(testKey, fakeSession("old")); err != nil {
+				t.Fatal(err)
 			}
+			done := make(chan error, 1)
+			started := false
+			k.fail = func(op, _ string) error {
+				if op == "set" && !started {
+					// The first process has read the old login.
+					started = true
+					go func() {
+						if change == "remove" {
+							done <- k.open().Delete(testKey)
+						} else {
+							done <- k.open().Set(testKey, fakeSession("new"))
+						}
+					}()
+					time.Sleep(time.Second) // time enough, were there no lock
+				}
+				return nil
+			}
+			k.want(t, k.open(), testKey, fakeSession("old"))
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			got, err := k.open().Get(testKey)
+			if change == "remove" && !errors.Is(err, account.ErrNotFound) {
+				t.Errorf("a removed account is back: %v", err)
+			}
+			if change == "refresh" && got != fakeSession("new") {
+				t.Errorf("the refreshed login is lost: %.20s, %v", got, err)
+			}
+		}
+		// Without the lock nothing is read or written.
+		k := newFakeKeychain()
+		s := newItemStore(oldSide{k}, newSide{k}, func() (func(), error) { return nil, errors.New("locked") })
+		_, err := s.Get(testKey)
+		if err == nil || errors.Is(err, account.ErrNotFound) || s.Set(testKey, "x") == nil || s.Delete(testKey) == nil {
+			t.Errorf("went on without the lock: %v", err)
 		}
 	})
 }
@@ -311,6 +386,14 @@ func TestItemStoreReadsOnceForALaunch(t *testing.T) {
 		synctest.Wait()
 		if len(s.cache) != 0 {
 			t.Error("the secret stays in memory")
+		}
+		// The computer slept: the timer has not fired yet.
+		begin()
+		s.cache[testKey].expiry.Stop()
+		time.Sleep(cacheFor)
+		k.want(t, s, testKey, "a")
+		if k.reads != 1 {
+			t.Error("used an expired value")
 		}
 
 		for _, tc := range []struct {

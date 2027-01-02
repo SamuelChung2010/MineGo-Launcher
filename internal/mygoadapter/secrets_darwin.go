@@ -3,6 +3,8 @@ package mygoadapter
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"runtime"
 	"sync"
 	"time"
@@ -16,7 +18,13 @@ import (
 // Secrets is the login keychain, with one item for each secret.
 func Secrets() account.SecretStore {
 	m := mygo.Secrets.Service(secretService)
-	return newItemStore(m, keychain{m, secretService})
+	return newItemStore(m, keychain{m, secretService}, func() (func(), error) {
+		dir, err := os.UserConfigDir()
+		if err != nil {
+			return nil, err
+		}
+		return fileLock(filepath.Join(dir, "MineGo", "keychain.lock"), lockWait)
+	})
 }
 
 // keychain adds to MyGo what it lacks (ADR 0015): values over 2560 bytes,
