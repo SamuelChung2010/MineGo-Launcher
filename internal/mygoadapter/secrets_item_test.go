@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -537,6 +539,107 @@ func TestItemStoreWithManagers(t *testing.T) {
 		for key := range k.items {
 			if strings.Contains(key, "msa:") {
 				t.Errorf("%s is left", key)
+			}
+		}
+	})
+}
+
+type transport func(*http.Request) (*http.Response, error)
+
+func (f transport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// After a downgrade the old version knows nothing of the records, so they can
+// outlive what it removes (ADR 0015).
+func TestItemStoreAfterAnOldVersionRemoved(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, refused := range []bool{false, true} {
+			ctx := t.Context()
+			k := newFakeKeychain()
+			files, err := account.NewFileStore(filepath.Join(t.TempDir(), "accounts.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			requests := 0
+			web := &http.Client{Transport: transport(func(r *http.Request) (*http.Response, error) {
+				requests++
+				return &http.Response{StatusCode: 400, Header: http.Header{}, Request: r, Body: io.NopCloser(strings.NewReader(`{"error":"invalid_grant"}`))}, nil
+			})}
+			start := func(s account.SecretStore) *account.Manager {
+				return account.NewManager(files, s, web, "client", time.Now)
+			}
+			const uuid = "00000000-0000-4000-8000-000000000001"
+			signIn := func(s account.SecretStore, token string) {
+				t.Helper()
+				a := account.Account{ID: "msa:" + uuid, UUID: uuid, Kind: account.Microsoft, Name: "Fake", Verified: true, ExpiresAt: time.Now().Add(time.Hour)}
+				raw, err := json.Marshal(map[string]any{"Profile": a, "Refresh": fakeSession(token), "Access": fakeSession("a")})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := errors.Join(s.Set("client/"+a.ID, string(raw)), files.Save(ctx, a)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			id := "msa:" + uuid
+			signIn(k.open(), "new")
+			if err := start(k.open()).BindOffline(ctx, "Steve", id); err != nil {
+				t.Fatal(err)
+			}
+			signIn(k.openOld(), "old")
+			time.Sleep(2 * time.Hour) // expired
+			old := start(k.openOld())
+
+			if !refused {
+				if err := old.Remove(ctx, id); err != nil {
+					t.Fatal(err)
+				}
+				// Upgraded: the login is left in the keychain, but of no use.
+				m := start(k.open())
+				if list, err := m.List(ctx); err != nil || len(list) != 1 || list[0].Kind != account.Offline || list[0].Verified {
+					t.Errorf("accounts after the removal: %+v, %v", list, err)
+				}
+				if _, err := m.Player(ctx, id, ""); err == nil {
+					t.Error("the removed account can play")
+				}
+				if _, err := m.Player(ctx, "", "Steve"); err == nil {
+					t.Error("the removed account's offline name can play")
+				}
+				if err := m.BindOffline(ctx, "Alex", id); err == nil {
+					t.Error("the removed account can take a name")
+				}
+				if requests != 0 {
+					t.Error("used the removed login")
+				}
+				continue
+			}
+
+			if _, err := old.Player(ctx, id, ""); !errors.Is(err, account.ErrInvalidRefresh) {
+				t.Fatalf("old version: %v", err)
+			}
+			// Upgraded: the earlier login counts until it is refused as well.
+			m := start(k.open())
+			if _, err := m.Player(ctx, "", "Steve"); err != nil {
+				t.Errorf("offline before the refresh: %v", err)
+			}
+			// Even one left in both formats goes completely.
+			signIn(k.openOld(), "both")
+			time.Sleep(2 * time.Hour)
+			m = start(k.open())
+			if _, err := m.Player(ctx, id, ""); !errors.Is(err, account.ErrInvalidRefresh) {
+				t.Fatalf("new version: %v", err)
+			}
+			for key := range k.items {
+				if strings.Contains(key, "msa:") {
+					t.Errorf("%s is left", key)
+				}
+			}
+			for _, name := range []string{"", "Steve"} {
+				player := id
+				if name != "" {
+					player = ""
+				}
+				if _, err := start(k.open()).Player(ctx, player, name); err == nil {
+					t.Errorf("%q can play after the refusal", name)
+				}
 			}
 		}
 	})
