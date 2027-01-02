@@ -194,6 +194,51 @@ func TestDefaultChineseLeavesUnsafeTargets(t *testing.T) {
 		uninstallLink(t, filepath.Join(outside, "options.txt"), filepath.Join(root, "options.txt"))
 		refuse(t, root, root, outside, v)
 	})
+	t.Run("hard links", func(t *testing.T) {
+		for _, name := range []string{"options.txt", "config/yosbr/options.txt"} {
+			root, outside, v := setup(t)
+			putGameFile(t, root, filepath.Dir(name)+"/keep", "")
+			if err := os.Link(filepath.Join(outside, "options.txt"), filepath.Join(root, name)); err != nil {
+				t.Skip(err)
+			}
+			refuse(t, root, root, outside, v)
+		}
+	})
+	t.Run("created meanwhile", func(t *testing.T) {
+		root, _, _ := setup(t)
+		dir, err := os.OpenRoot(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer dir.Close()
+		putGameFile(t, root, "options.txt", "lang:en_us\n")
+		if err := createOptions(dir, "lang:zh_cn\n"); err == nil {
+			t.Error("replaced the file of a running game")
+		}
+		checkGameFile(t, root, "options.txt", "lang:en_us\n")
+		if left, err := filepath.Glob(filepath.Join(root, ".minego-*")); err != nil || len(left) != 0 {
+			t.Errorf("left %q, %v", left, err)
+		}
+	})
+	t.Run("half a write", func(t *testing.T) {
+		root, _, _ := setup(t)
+		dir, err := os.OpenRoot(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer dir.Close()
+		putGameFile(t, root, "options.txt", "fov:1\nlang:z")
+		if err := undoAppend(dir, "options.txt", 6, 6); err != nil {
+			t.Fatal(err)
+		}
+		checkGameFile(t, root, "options.txt", "fov:1\n")
+		// The game saved in between.
+		putGameFile(t, root, "options.txt", "fov:1\nlang:en_us\n")
+		if err := undoAppend(dir, "options.txt", 6, 6); err != nil {
+			t.Fatal(err)
+		}
+		checkGameFile(t, root, "options.txt", "fov:1\nlang:en_us\n")
+	})
 	t.Run("directory", func(t *testing.T) {
 		root, outside, v := setup(t)
 		putGameFile(t, root, "options.txt/keep", "")
@@ -208,6 +253,9 @@ func TestDefaultChineseLeavesUnsafeTargets(t *testing.T) {
 		root, outside, v := setup(t)
 		name := filepath.Join(root, "options.txt")
 		putGameFile(t, root, "options.txt", "fov:0\n")
+		if os.Geteuid() == 0 {
+			t.Skip("root writes read-only files")
+		}
 		if err := os.Chmod(name, 0o444); err != nil {
 			t.Fatal(err)
 		}

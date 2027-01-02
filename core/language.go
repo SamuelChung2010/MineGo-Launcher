@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"cmp"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -54,19 +55,31 @@ func defaultChinese(gameRoot, gameDir string, v *meta.ClientJSON) (bool, error) 
 	if err != nil || code == "" {
 		return false, err
 	}
-	// O_EXCL: a game that saves its settings first wins.
-	f, err := dir.OpenFile(optionsFile, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-	if err != nil {
-		return false, err
-	}
-	_, err = f.WriteString("lang:" + code + "\n")
-	err = errors.Join(err, f.Close())
+	err = createOptions(dir, "lang:"+code+"\n")
 	return err == nil, err
+}
+
+// createOptions publishes a complete options.txt. Unlike a rename, a link
+// never replaces the file of a game that saved its settings first. A file
+// system without links keeps the game's own default.
+func createOptions(dir *os.Root, text string) error {
+	tmp := ".minego-options-" + rand.Text() + ".tmp"
+	f, err := dir.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(text)
+	if err = errors.Join(err, f.Close()); err == nil {
+		err = dir.Link(tmp, optionsFile)
+	}
+	return errors.Join(err, dir.Remove(tmp))
 }
 
 // addLanguage appends the setting to an existing file in a single write.
 // Replacing the file instead could undo what a running game saves at that
-// moment, and would lose the file's owner and access rights.
+// moment, and would lose the file's owner and access rights. A game takes no
+// part in locking: one that first sets a language between the last read and
+// the write, microseconds apart, gets ours instead and keeps the rest.
 func addLanguage(dir *os.Root, name, gameRoot string, v *meta.ClientJSON) (bool, error) {
 	f, err := dir.Open(name)
 	if err != nil {
@@ -89,15 +102,45 @@ func addLanguage(dir *os.Root, name, gameRoot string, v *meta.ClientJSON) (bool,
 	if err != nil {
 		return false, err
 	}
-	defer f.Close()
-	if data, err = readLimited(f, maxOptionsBytes); err != nil {
+	wrote, err := appendLanguage(dir, name, f, code)
+	err = errors.Join(err, f.Close())
+	return wrote && err == nil, err
+}
+
+func appendLanguage(dir *os.Root, name string, f *os.File, code string) (bool, error) {
+	// A hard link's other name can be outside the game directory.
+	if n, err := linkCount(f); err != nil || n != 1 {
+		return false, errors.Join(err, fmt.Errorf("%s is linked elsewhere", name))
+	}
+	data, err := readLimited(f, maxOptionsBytes)
+	if err != nil {
 		return false, fmt.Errorf("read %s: %w", name, err)
 	}
 	if hasLanguage(data) {
 		return false, nil
 	}
-	_, err = f.WriteString(languageLine(data, code))
-	return err == nil, err
+	if n, err := f.WriteString(languageLine(data, code)); err != nil {
+		return false, errors.Join(err, undoAppend(dir, name, int64(len(data)), n))
+	}
+	return true, nil
+}
+
+// undoAppend removes the n bytes that a failed write, on a full disk, left
+// after size. Half a setting would look like the player's choice. A file that
+// changed since is left alone.
+func undoAppend(dir *os.Root, name string, size int64, n int) error {
+	if n <= 0 {
+		return nil
+	}
+	f, err := dir.OpenFile(name, os.O_RDWR, 0) // Windows cannot truncate in append mode
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if info, err := f.Stat(); err != nil || info.Size() != size+int64(n) {
+		return err
+	}
+	return f.Truncate(size)
 }
 
 // openGameDir opens gameDir, which is gameRoot or below it, without following
