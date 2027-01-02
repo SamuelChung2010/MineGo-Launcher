@@ -127,9 +127,14 @@ func (s *service) Launch(id string) task.ID {
 		}
 		// Start publishes game.started before returning. The runner owns the
 		// process, drains both pipes and publishes game.exited after this task ends.
-		if _, _, err := s.runner.Start(ctx, cmd, in.Name); err != nil {
+		proc, session, err := s.runner.Start(ctx, cmd, in.Name)
+		if err != nil {
 			return fmt.Errorf("core: start instance %q: %w", id, err)
 		}
+		s.sessions.describe(session, gameFacts{
+			pid: proc.PID(), root: cfg.GameRoot, dir: dir, version: in.VersionID,
+			java: game.runtime, memoryMB: memory, token: player.AccessToken,
+		})
 		return nil
 	})
 }

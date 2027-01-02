@@ -17,6 +17,7 @@ import (
 	"github.com/SamuelChung2010/MineGo/core"
 	"github.com/SamuelChung2010/MineGo/core/account"
 	"github.com/SamuelChung2010/MineGo/core/content"
+	"github.com/SamuelChung2010/MineGo/core/crash"
 	"github.com/SamuelChung2010/MineGo/core/event"
 	"github.com/SamuelChung2010/MineGo/core/instance"
 	"github.com/SamuelChung2010/MineGo/core/java"
@@ -185,6 +186,9 @@ type FakeCore struct {
 	worlds       map[string][]string
 	installed    []core.ContentRequest
 	localFiles   map[localFolder][]content.LocalFile
+	crashes      map[string]crash.Report
+	exported     []string
+	exportErr    error
 	wg           sync.WaitGroup
 }
 
@@ -540,6 +544,53 @@ func (f *FakeCore) RemoveAccount(ctx context.Context, id string) error {
 func (f *FakeCore) LoginMicrosoft(show func(account.DeviceCode)) task.ID {
 	show(account.DeviceCode{Code: "TEST-ONLY", URL: "https://microsoft.com/link"})
 	return f.startScript("login", "微软登录", failScript("account.unauthorized", account.ErrAppNotAuthorized.Error()))
+}
+
+// SetCrash makes CrashReport answer r for a game session.
+func (f *FakeCore) SetCrash(sessionID string, r crash.Report) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.crashes == nil {
+		f.crashes = make(map[string]crash.Report)
+	}
+	f.crashes[sessionID] = r
+}
+
+// SetExportErr makes ExportCrashReport fail with err, or succeed when nil.
+func (f *FakeCore) SetExportErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.exportErr = err
+}
+
+// Exported lists the paths ExportCrashReport was given. It writes no file.
+func (f *FakeCore) Exported() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.exported)
+}
+
+// CrashReport returns what SetCrash set: a crash without known cause when
+// nothing was.
+func (f *FakeCore) CrashReport(ctx context.Context, sessionID string) (crash.Report, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r, ok := f.crashes[sessionID]
+	if !ok {
+		r.Crashed = true
+	}
+	return r, ctx.Err()
+}
+
+// ExportCrashReport records path (see Exported).
+func (f *FakeCore) ExportCrashReport(ctx context.Context, sessionID, path string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.exportErr != nil {
+		return f.exportErr
+	}
+	f.exported = append(f.exported, path)
+	return ctx.Err()
 }
 
 // Launch starts a simulated game launch task for instanceID.

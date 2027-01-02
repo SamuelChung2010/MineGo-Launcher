@@ -22,6 +22,9 @@
 //     ("mainClass") and the entries of the class path ("classPath"). Then it
 //     prints what a game prints when it starts and when it quits from the
 //     main menu ("Setting user: <name>", "Stopping!") and exits with status 0.
+//     With -Dfakejava.crash=<dir> it instead copies the files of dir into the
+//     working directory, hs_err_pid.log with its process ID in the name,
+//     prints output.txt from there and exits with status 1.
 package main
 
 import (
@@ -104,8 +107,29 @@ func run(args []string) int {
 		user = game[i+1]
 	}
 	fmt.Printf("[12:00:00] [main/INFO]: Setting user: %s\n", user)
+	for _, o := range opts {
+		if dir, ok := strings.CutPrefix(o, "-Dfakejava.crash="); ok {
+			return crash(dir)
+		}
+	}
 	fmt.Println("[12:00:01] [Render thread/INFO]: Stopping!")
 	return 0
+}
+
+// crash leaves what a crashing game leaves.
+func crash(dir string) int {
+	output, err := os.ReadFile(filepath.Join(dir, "output.txt"))
+	if err == nil {
+		err = os.CopyFS(".", os.DirFS(dir))
+	}
+	if err == nil {
+		err = os.Rename("hs_err_pid.log", fmt.Sprintf("hs_err_pid%d.log", os.Getpid()))
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "fakejava:", err)
+	}
+	os.Stdout.Write(output)
+	return 1
 }
 
 // onClassPath reports whether the class file of class is in a jar or under a

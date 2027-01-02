@@ -93,6 +93,8 @@ type service struct {
 	commands launch.Builder
 	// runner starts game processes and streams their output as events on bus.
 	runner launch.Runner
+	// sessions remembers what the latest games printed (crash_session.go).
+	sessions *gameSessions
 	// launcherVersion is Deps.LauncherVersion, "0.0.0-dev" when empty.
 	launcherVersion string
 	// contents searches, lists and installs community content (task #51).
@@ -216,6 +218,7 @@ func newService(deps Deps) (*service, error) {
 		return nil, fmt.Errorf("core: content service: %w", err)
 	}
 	bus := event.NewBus(event.BusOptions{Clock: clock})
+	sessions := &gameSessions{next: bus}
 	svc := &service{
 		contents:      contents,
 		packDownloads: contentDownloads,
@@ -238,7 +241,8 @@ func newService(deps Deps) (*service, error) {
 		platform:           deps.Platform,
 		rosettaMissing:     deps.RosettaMissing,
 		commands:           launch.NewBuilder(),
-		runner:             versionRunner{launch.NewRunner(bus, launch.RunnerOptions{Clock: clock})},
+		runner:             versionRunner{launch.NewRunner(sessions, launch.RunnerOptions{Clock: clock})},
+		sessions:           sessions,
 		launcherVersion:    version,
 		cacheDir:           deps.Paths.Cache,
 		client:             client,
