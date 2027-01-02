@@ -58,6 +58,12 @@ func (m *Manager) read(a Account) (session, error) {
 		!s.Profile.Verified || s.Refresh == "" || s.Access == "" {
 		return session{}, ErrCredentials
 	}
+	// Both are saved together, so another time means that this session is not
+	// the last one: on macOS an old version may have replaced and then revoked
+	// it (ADR 0015). Leave it alone: another process may be between the two.
+	if public, own := a.ExpiresAt, s.Profile.ExpiresAt; !public.IsZero() && !own.IsZero() && !public.Equal(own) {
+		return session{}, ErrCredentials
+	}
 	return s, nil
 }
 
