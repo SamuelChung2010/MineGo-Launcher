@@ -1413,7 +1413,8 @@ func (m *Model) applyGameEvent(e event.Event) {
 		if e.Message != "" {
 			reason += "（" + e.Message + "）"
 		}
-		// launchDetail keeps the game's last log line: often the cause.
+		// The last log line may have personal paths. Core's advice has none.
+		m.launchDetail.Set("")
 		m.launchState.Set("crashed")
 		m.launchStatus.Set(reason)
 		m.explainCrash(e.TaskID)

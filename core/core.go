@@ -96,8 +96,9 @@ type API interface {
 	// of its game.* events. Core remembers only the latest sessions.
 	CrashReport(ctx context.Context, sessionID string) (crash.Report, error)
 	// ExportCrashReport writes the session's log, the crash reports it
-	// produced and basic facts about the system to a new zip at path, without
-	// credentials or personal paths. Nothing is uploaded.
+	// produced and basic facts about the system to a zip at path, without
+	// credentials or personal paths. It replaces a file at path, so let the
+	// user choose it in a save dialog. Nothing is uploaded.
 	ExportCrashReport(ctx context.Context, sessionID, path string) error
 
 	Instances(ctx context.Context) ([]instance.Instance, error)

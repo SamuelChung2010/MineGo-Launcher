@@ -45,6 +45,8 @@ func TestAnalyze(t *testing.T) {
 		{"reserve", "Error occurred during initialization of VM\nCould not reserve enough space for 8388608KB object heap", []Cause{{OutOfMemory, nil}}},
 		{"unknown", "java.lang.NullPointerException: Rendering overlay\n\tat net.minecraft.class_310.method_1523", nil},
 		{"ordinary", "[main/INFO]: Loading 120 mods\n[main/INFO]: Stopping!\nplayer: I need more memory, mod missing", nil},
+		{"chat", "[Render thread/INFO]: [CHAT] <Steve> java.lang.OutOfMemoryError\n<Steve> says java.lang.OutOfMemoryError: Java heap space\n[CHAT] Mod ID: 'a', Requested by: 'b', Expected range: '1', Actual version: '2'", nil},
+		{"logged exception", "  <log4j:Throwable><![CDATA[java.lang.OutOfMemoryError: Java heap space", []Cause{{OutOfMemory, nil}}},
 		{"empty", "", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -78,7 +80,7 @@ func TestRedact(t *testing.T) {
 		},
 		Names: []string{"San Zhang", "sanzhang", "张三", "SanZhangs-Mac.local", "ab", ""},
 	}
-	private := []string{"san zhang", "sanzhang", "张三", "wangwu", "li si", "opaquetoken", "secretrefresh", "99887766"}
+	private := []string{"san zhang", "sanzhang", "张三", "wangwu", "li si", "opaquetoken", "secretrefresh", "sampleopaque", "99887766", "san%20zhang", "san+zhang", "%e5%bc%a0"}
 	for _, text := range []string{
 		`C:\Users\San Zhang\games\.mine\mods\a.jar`,
 		`c:\users\san zhang\Desktop`,
@@ -93,6 +95,12 @@ func TestRedact(t *testing.T) {
 		`host SanZhangs-Mac.local up`, `owner: sanzhang, group: staff`,
 		`--accessToken ` + token + ` --xuid 99887766 --uuid=99887766`,
 		`refresh ` + refresh,
+		`{\"refresh_token\":\"sampleOpaque0123456789\"}`, `{\\\"accessToken\\\" : \\\"sampleOpaque0123456789\\\"}`,
+		`client_secret=sampleOpaque0123456789&x=1`, `Authorization: Bearer sampleOpaque0123456789`,
+		`got M.C511_BAY.0.U.-sampleOpaque*012 from login`, `got eyJhbGciOiJIUzI1NiJ9.sampleOpaque0123.sig`,
+		`path=%2FUsers%2FSan%20Zhang%2FDocuments`, `u=C%3A%5CUsers%5CSan+Zhang%5Cx`, `%2Fhome%2Fwangwu`, `a=%2Fhome%2Fwangwu%2Fb&c=1`,
+		`file:///D:/profiles/%E5%BC%A0%E4%B8%89/x`, `D%3A%5Cprofiles%5C%E5%BC%A0%E4%B8%89`,
+		`-Duser.name=wangwu -Xmx2G`,
 	} {
 		got := r.Redact(text)
 		for _, p := range private {
@@ -106,6 +114,7 @@ func TestRedact(t *testing.T) {
 		"[main/INFO]: Loading Minecraft 1.21.4 with Fabric Loader 0.16.10",
 		"\tat net.minecraft.client.main.Main.main(Main.java:239) ~[client.jar:?] absolute/path/Users.java",
 		"lab cab ab/abc",
+		"[main/INFO]: Registered 3 tokens: ok, tokenizer ready",
 	} {
 		if got := r.Redact(text); got != text {
 			t.Errorf("Redact(%q) = %q", text, got)
@@ -113,6 +122,9 @@ func TestRedact(t *testing.T) {
 	}
 	if got := r.Redact(`C:\Users\San Zhang\games\.mine\mods\a.jar`); got != `<game>\mods\a.jar` {
 		t.Errorf("game path = %q", got)
+	}
+	if got := r.Redact(`-Duser.name=Li -Xmx2G`); got != `-Duser.name=*** -Xmx2G` {
+		t.Errorf("short name = %q", got)
 	}
 	if got := r.Redact(`/Users/sanzhangs/x sanzhangs`); got != `/Users/***/x sanzhangs` {
 		t.Errorf("another user's path = %q", got)

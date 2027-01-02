@@ -64,7 +64,8 @@ var (
 	// Minecraft before 1.13 with a mod loader on Java 9 or later.
 	reOldGameNewJava = regexp.MustCompile(`AppClassLoader cannot be cast to (?:class )?java\.net\.URLClassLoader`)
 
-	reOutOfMemory = regexp.MustCompile(`java\.lang\.OutOfMemoryError|insufficient memory for the Java Runtime Environment to continue|Could not reserve enough space for`)
+	// As an exception is printed, not where someone writes about it.
+	reOutOfMemory = regexp.MustCompile(`(?:^\s*|CDATA\[|Caused by: |Exception: |Exception in thread "[^"]*" )java\.lang\.OutOfMemoryError|insufficient memory for the Java Runtime Environment to continue|Could not reserve enough space for`)
 
 	// Fabric Loader and older Quilt: "Mod 'A' (a) 1.0 requires version 2 or
 	// later of mod 'B' (b), which is missing!"
@@ -83,8 +84,8 @@ var (
 )
 
 // Analyze finds the known causes that the texts, the game's log and crash
-// reports, state. Details quote the texts, so redact them (Redactor) before
-// they leave Core.
+// reports, state. Details quote and shorten the texts, so redact the texts
+// (Redactor) first.
 func Analyze(texts ...string) []Cause {
 	found := make(map[Kind][]string)
 	add := func(k Kind, detail string) {
@@ -104,6 +105,9 @@ func Analyze(texts ...string) []Cause {
 			line = strings.TrimRight(line, "\r\n")
 			// The game prints its log as XML to the launcher.
 			line, _, _ = strings.Cut(line, "]]>")
+			if strings.Contains(line, "[CHAT]") {
+				continue
+			}
 			switch {
 			case strings.Contains(line, "Incompatible mod"), strings.Contains(line, "mods are incompatible"):
 				fatal = true

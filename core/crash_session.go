@@ -17,7 +17,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/SamuelChung2010/MineGo/core/content"
 	"github.com/SamuelChung2010/MineGo/core/crash"
 	"github.com/SamuelChung2010/MineGo/core/event"
 	"github.com/SamuelChung2010/MineGo/core/internal/fsutil"
@@ -32,8 +31,8 @@ const (
 	sessionsKept    = 3
 	sessionLogHead  = 256 << 10
 	sessionLogTail  = 2 << 20
-	reportFileHead  = 1 << 20
-	reportFileTail  = 3 << 20
+	reportFileHead  = 256 << 10
+	reportFileTail  = 2 << 20
 	crashReportsMax = 5
 	// Clocks and file systems round times differently.
 	fileTimeSlack = 2 * time.Second
@@ -56,17 +55,31 @@ type gameSession struct {
 	exit           string // game.exited's Message
 	exitErr        *event.ErrorInfo
 	facts          gameFacts
-	described      chan struct{} // closed once facts are set
+	described      chan struct{} // closed once facts are set or never will be
+	forgotten      bool
+	// shared: another session used the game directory, so its files may not
+	// be this one's.
+	shared    bool
+	collected bool
+
+	// What the session left, free of personal data. It is read once, soon
+	// after the exit, so that the advice and the zip agree and a later game
+	// cannot replace it.
+	collect sync.Once
+	causes  []crash.Cause
+	files   []reportFile
 }
 
 // gameFacts is what Launch knows about a session. token stays in memory, to
 // remove it from files the game wrote.
 type gameFacts struct {
-	pid                int
-	root, dir, version string
-	java               java.Runtime
-	memoryMB           int
-	token              string
+	pid                 int
+	root, dir, version  string
+	gameVersion, loader string
+	java                java.Runtime
+	memoryMB            int
+	token               string
+	before              map[string]fileState // recentFiles before the start
 }
 
 // Publish implements event.Publisher.
@@ -82,6 +95,13 @@ func (g *gameSessions) record(e event.Event) {
 		if len(g.list) >= sessionsKept {
 			// A finished game first; its report had its chance.
 			i := max(0, slices.IndexFunc(g.list, func(s *gameSession) bool { return !s.ended.IsZero() }))
+			old := g.list[i]
+			old.forgotten = true
+			select {
+			case <-old.described:
+			default:
+				close(old.described) // Launch will not find it any more
+			}
 			g.list = slices.Delete(g.list, i, i+1)
 		}
 		g.list = append(g.list, &gameSession{
@@ -91,7 +111,7 @@ func (g *gameSessions) record(e event.Event) {
 		return
 	}
 	s := g.find(e.TaskID)
-	if s == nil {
+	if s == nil || !s.ended.IsZero() {
 		return
 	}
 	switch {
@@ -114,32 +134,58 @@ func (g *gameSessions) find(id string) *gameSession {
 func (g *gameSessions) describe(id string, f gameFacts) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if s := g.find(id); s != nil {
-		s.facts = f
-		close(s.described)
+	s := g.find(id)
+	if s == nil {
+		return
 	}
+	for _, o := range g.list {
+		if o == s || o.facts.dir != f.dir {
+			continue
+		}
+		if o.ended.IsZero() || o.ended.After(s.started) {
+			s.shared = true
+		}
+		if !o.collected {
+			o.shared = true
+		}
+	}
+	s.facts = f
+	close(s.described)
 }
 
-// ended returns a copy of a session that is over, and its log.
-func (g *gameSessions) ended(ctx context.Context, id string) (gameSession, string, error) {
+// ended returns a session that is over. Apart from what collect guards, it
+// does not change any more.
+func (g *gameSessions) ended(ctx context.Context, id string) (*gameSession, error) {
 	g.mu.Lock()
 	s := g.find(id)
 	g.mu.Unlock()
 	if s == nil {
-		return gameSession{}, "", fmt.Errorf("core: no record of game session %q", id)
+		return nil, fmt.Errorf("core: no record of game session %q", id)
 	}
 	// A game can exit before Launch has described it.
 	select {
 	case <-s.described:
 	case <-ctx.Done():
-		return gameSession{}, "", ctx.Err()
+		return nil, ctx.Err()
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if s.ended.IsZero() {
-		return gameSession{}, "", fmt.Errorf("core: game session %q is still running", id)
+	if s.forgotten {
+		return nil, fmt.Errorf("core: no record of game session %q", id)
 	}
-	return *s, s.log.String(), nil
+	if s.ended.IsZero() {
+		return nil, fmt.Errorf("core: game session %q is still running", id)
+	}
+	return s, nil
+}
+
+// claim marks the session's files as read and reports whether they can only
+// be its own.
+func (g *gameSessions) claim(s *gameSession) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	s.collected = true
+	return !s.shared
 }
 
 // crashed reports whether the game failed by itself. Signals that ask a
@@ -157,58 +203,55 @@ func crashed(p platform.Platform, message string, err *event.ErrorInfo) bool {
 }
 
 func (s *service) CrashReport(ctx context.Context, sessionID string) (crash.Report, error) {
-	g, output, err := s.sessions.ended(ctx, sessionID)
+	g, err := s.sessions.ended(ctx, sessionID)
 	if err != nil || !crashed(s.platform, g.exit, g.exitErr) {
 		return crash.Report{}, err
 	}
-	return s.analyze(g, output, collectReports(g)), ctx.Err()
+	s.collect(g)
+	return crash.Report{Crashed: true, Causes: g.causes}, ctx.Err()
 }
 
-func (s *service) analyze(g gameSession, output string, files []reportFile) crash.Report {
-	if !crashed(s.platform, g.exit, g.exitErr) {
-		return crash.Report{}
-	}
-	texts := []string{output}
-	for _, f := range files {
-		texts = append(texts, f.text)
-	}
-	r := crash.Report{Crashed: true, Causes: crash.Analyze(texts...)}
-	redact := s.redactor(g).Redact
-	for _, c := range r.Causes {
-		for i, d := range c.Details {
-			c.Details[i] = redact(d)
+// collect reads what the session left and removes personal data before
+// anything else looks at it: a cause that quotes half a secret would hide it.
+func (s *service) collect(g *gameSession) {
+	g.collect.Do(func() {
+		files := collectReports(g, s.sessions.claim(g))
+		if output := g.log.String(); output != "" {
+			files = append([]reportFile{{name: "game-output.log", text: output}}, files...)
 		}
-	}
-	return r
+		redact := s.redactor(g).Redact
+		var texts []string
+		for i := range files {
+			files[i].text = redact(files[i].text)
+			texts = append(texts, files[i].text)
+		}
+		g.files = files
+		g.causes = crash.Analyze(texts...)
+	})
 }
 
 func (s *service) ExportCrashReport(ctx context.Context, sessionID, path string) error {
 	if !filepath.IsAbs(path) {
-		return fmt.Errorf("core: report path must be absolute, got %q", path)
+		return errors.New("core: report path must be absolute")
 	}
-	g, output, err := s.sessions.ended(ctx, sessionID)
+	g, err := s.sessions.ended(ctx, sessionID)
 	if err != nil {
 		return err
 	}
-	files := collectReports(g)
-	entries := []reportFile{{name: "info.txt", text: s.reportInfo(g, s.analyze(g, output, files), files)}}
-	if output != "" {
-		entries = append(entries, reportFile{name: "game-output.log", text: output})
-	}
-	entries = append(entries, files...)
-	redact := s.redactor(g).Redact
+	s.collect(g)
+	info := reportFile{name: "info.txt", text: s.redactor(g).Redact(s.reportInfo(g))}
 	var buf bytes.Buffer
 	z := zip.NewWriter(&buf)
-	for _, f := range entries {
+	for _, f := range append([]reportFile{info}, g.files...) {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if f.err != nil {
+		if f.failed {
 			continue // info.txt says so
 		}
 		w, err := z.CreateHeader(&zip.FileHeader{Name: f.name, Method: zip.Deflate, Modified: g.ended})
 		if err == nil {
-			_, err = io.WriteString(w, redact(f.text))
+			_, err = io.WriteString(w, f.text)
 		}
 		if err != nil {
 			return fmt.Errorf("core: pack %s: %w", f.name, err)
@@ -218,13 +261,27 @@ func (s *service) ExportCrashReport(ctx context.Context, sessionID, path string)
 		return fmt.Errorf("core: pack report: %w", err)
 	}
 	if err := fsutil.WriteFileAtomic(path, buf.Bytes(), 0o600); err != nil {
-		return fmt.Errorf("core: save report: %w", err)
+		return fmt.Errorf("core: save report: %w", withoutPath(err))
 	}
 	return nil
 }
 
+// withoutPath leaves the reason of a file error and drops the path, which
+// has the user's name.
+func withoutPath(err error) error {
+	var p *fs.PathError
+	var l *os.LinkError
+	switch {
+	case errors.As(err, &p):
+		return p.Err
+	case errors.As(err, &l):
+		return l.Err
+	}
+	return err
+}
+
 // redactor knows the personal data that files of session g can hold.
-func (s *service) redactor(g gameSession) crash.Redactor {
+func (s *service) redactor(g *gameSession) crash.Redactor {
 	r := crash.Redactor{
 		Credentials: func(text string) string { return launch.Redact(text, secrets(g.facts.token)...) },
 		Dirs:        map[string]string{g.facts.root: "<game>"},
@@ -248,113 +305,162 @@ func secrets(token string) []string {
 	return []string{token}
 }
 
-// reportFile is a file for the report, named as in the zip.
+// reportFile is a file for the report. Its name is ours: the game's own can
+// hold anything.
 type reportFile struct {
 	name, text string
-	err        error // why it could not be read
+	failed     bool // it is there but could not be read
 }
 
-// collectReports reads what the session wrote: its log, crash reports and the
-// JVM's own report. Older files and links are not its output.
-func collectReports(g gameSession) []reportFile {
-	dir, err := openGameDir(g.facts.root, g.facts.dir)
+type fileState struct {
+	size int64
+	at   time.Time
+}
+
+// recentFiles are the files in dir whose times could pass for those of a
+// session that starts now.
+func recentFiles(gameRoot, gameDir string, now time.Time) map[string]fileState {
+	dir, err := openGameDir(gameRoot, gameDir)
 	if err != nil {
-		return []reportFile{{name: "logs/latest.log", err: err}}
+		return nil
 	}
 	defer dir.Close()
-	from, to := g.started.Add(-fileTimeSlack), g.ended.Add(lateFileSlack)
-	var out []reportFile
-	read := func(name string) {
-		text, ok, err := readReport(dir, name, from, to)
-		if ok || err != nil {
-			out = append(out, reportFile{name: name, text: text, err: err})
+	out := make(map[string]fileState)
+	for _, f := range append(crashReports(dir, func(info fs.FileInfo) bool { return !info.ModTime().Before(now.Add(-fileTimeSlack)) }), latestLog) {
+		if info, err := dir.Lstat(f); err == nil {
+			out[f] = fileState{info.Size(), info.ModTime()}
 		}
 	}
-	read(fmt.Sprintf("hs_err_pid%d.log", g.facts.pid))
-	for _, name := range crashReportNames(dir, from, to) {
-		read(name)
-	}
-	read("logs/latest.log")
 	return out
 }
 
-// crashReportNames lists the session's newest crash reports.
-func crashReportNames(dir *os.Root, from, to time.Time) []string {
-	entries, err := fs.ReadDir(dir.FS(), "crash-reports")
+const latestLog = "logs/latest.log"
+
+// collectReports reads what the session wrote: the JVM's own report, which
+// has the process ID in its name, and with own also its crash reports and
+// log. Older files and links are not its output.
+func collectReports(g *gameSession, own bool) []reportFile {
+	dir, err := openGameDir(g.facts.root, g.facts.dir)
 	if err != nil {
+		return []reportFile{{name: latestLog, failed: true}}
+	}
+	defer dir.Close()
+	from, to := g.started.Add(-fileTimeSlack), g.ended.Add(lateFileSlack)
+	inTime := func(info fs.FileInfo) bool { return !info.ModTime().Before(from) && !info.ModTime().After(to) }
+	var out []reportFile
+	read := func(name, as string) {
+		text, err := readReport(dir, name, func(info fs.FileInfo) bool {
+			was, ok := g.facts.before[name]
+			return inTime(info) && !(ok && was == fileState{info.Size(), info.ModTime()})
+		})
+		if text != "" || err != nil {
+			out = append(out, reportFile{name: as, text: text, failed: err != nil})
+		}
+	}
+	read(fmt.Sprintf("hs_err_pid%d.log", g.facts.pid), "hs_err.log")
+	if own {
+		for i, name := range crashReports(dir, inTime) {
+			read(name, fmt.Sprintf("crash-reports/crash-%d.txt", i+1))
+		}
+		read(latestLog, latestLog)
+	}
+	return out
+}
+
+// crashReports lists the newest crash reports that want accepts. It holds no
+// more of them than it returns, however many there are.
+func crashReports(dir *os.Root, want func(fs.FileInfo) bool) []string {
+	const name = "crash-reports"
+	if info, err := dir.Lstat(name); err != nil || !info.IsDir() {
 		return nil // most often there are none
 	}
+	d, err := dir.Open(name)
+	if err != nil {
+		return nil
+	}
+	defer d.Close()
 	type found struct {
 		name string
 		at   time.Time
 	}
-	var all []found
-	for _, e := range entries {
-		info, err := e.Info()
-		if err == nil && ofSession(info, from, to) && strings.HasPrefix(e.Name(), "crash-") && strings.HasSuffix(e.Name(), ".txt") {
-			all = append(all, found{path.Join("crash-reports", e.Name()), info.ModTime()})
+	var newest []found
+	for {
+		entries, err := d.ReadDir(256)
+		for _, e := range entries {
+			if !strings.HasPrefix(e.Name(), "crash-") || !strings.HasSuffix(e.Name(), ".txt") {
+				continue
+			}
+			if info, err := e.Info(); err == nil && info.Mode().IsRegular() && want(info) {
+				newest = append(newest, found{path.Join(name, e.Name()), info.ModTime()})
+			}
+		}
+		slices.SortFunc(newest, func(a, b found) int { return cmp.Or(b.at.Compare(a.at), cmp.Compare(a.name, b.name)) })
+		newest = newest[:min(len(newest), crashReportsMax)]
+		if err != nil || len(entries) == 0 {
+			break
 		}
 	}
-	slices.SortFunc(all, func(a, b found) int { return cmp.Or(b.at.Compare(a.at), cmp.Compare(a.name, b.name)) })
 	var names []string
-	for _, f := range all[:min(len(all), crashReportsMax)] {
+	for _, f := range newest {
 		names = append(names, f.name)
 	}
 	return names
 }
 
-func ofSession(info fs.FileInfo, from, to time.Time) bool {
-	return info.Mode().IsRegular() && !info.ModTime().Before(from) && !info.ModTime().After(to)
-}
-
-// readReport reads a file that the session wrote, without its middle when it
-// is large. ok is false when there is no such file.
-func readReport(dir *os.Root, name string, from, to time.Time) (text string, ok bool, err error) {
+// readReport reads a file that want accepts, without its middle when it is
+// large. It returns "" when there is no such file.
+func readReport(dir *os.Root, name string, want func(fs.FileInfo) bool) (string, error) {
 	info, err := dir.Lstat(name)
-	if errors.Is(err, fs.ErrNotExist) || err == nil && !ofSession(info, from, to) {
-		return "", false, nil
+	if errors.Is(err, fs.ErrNotExist) || err == nil && (!info.Mode().IsRegular() || !want(info)) {
+		return "", nil
 	}
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
 	f, err := dir.Open(name)
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
 	defer f.Close()
-	if now, err := f.Stat(); err != nil || !os.SameFile(info, now) {
-		return "", false, errors.Join(err, errors.New("file changed while reading"))
-	}
-	head, err := io.ReadAll(io.LimitReader(f, reportFileHead+reportFileTail))
+	now, err := f.Stat()
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
-	size := info.Size()
-	if size <= int64(len(head)) {
-		return string(head), true, nil
+	if !os.SameFile(info, now) {
+		return "", errors.New("replaced while reading")
 	}
-	tail := make([]byte, reportFileTail)
-	n, err := f.ReadAt(tail, size-reportFileTail)
-	if err != nil && !errors.Is(err, io.EOF) {
-		return "", false, err
+	// Another name of the file can be outside the game directory.
+	if n, err := linkCount(f); err != nil || n != 1 {
+		return "", errors.Join(err, errors.New("linked elsewhere"))
 	}
-	return crash.Shorten(head[:reportFileHead], tail[:n], size), true, nil
+	return readEnds(f, now.Size())
+}
+
+// readEnds reads r, which had size bytes and may be changing.
+func readEnds(r io.ReaderAt, size int64) (string, error) {
+	part := func(at, n int64) ([]byte, error) { return io.ReadAll(io.NewSectionReader(r, at, n)) }
+	if size <= reportFileHead+reportFileTail {
+		data, err := part(0, size)
+		return string(data), err
+	}
+	head, err := part(0, reportFileHead)
+	if err != nil {
+		return "", err
+	}
+	tail, err := part(size-reportFileTail, reportFileTail)
+	return crash.Shorten(head, tail, size), err
 }
 
 // reportInfo is info.txt: what a helper asks first.
-func (s *service) reportInfo(g gameSession, r crash.Report, files []reportFile) string {
+func (s *service) reportInfo(g *gameSession) string {
 	var b strings.Builder
 	line := func(key, format string, args ...any) { fmt.Fprintf(&b, key+"："+format+"\n", args...) }
-	gameVersion, loader, err := content.Game(g.facts.root, g.facts.version)
-	if err != nil {
-		gameVersion = "未知"
-	}
 	rt := g.facts.java
 	line("MineGo", "%s", s.launcherVersion)
 	line("实例", "%s", g.name)
 	line("版本", "%s", g.facts.version)
-	line("游戏", "%s", gameVersion)
-	line("加载器", "%s", cmp.Or(string(loader), "无"))
+	line("游戏", "%s", cmp.Or(g.facts.gameVersion, "未知"))
+	line("加载器", "%s", cmp.Or(g.facts.loader, "无"))
 	line("Java", "%s", strings.Join(strings.Fields(fmt.Sprintf("%s %s %s %s", cmp.Or(rt.Version, fmt.Sprint(rt.Major)), rt.Arch, rt.Vendor, rt.Source)), " "))
 	if g.facts.memoryMB > 0 {
 		line("最大内存", "%d MB", g.facts.memoryMB)
@@ -364,18 +470,21 @@ func (s *service) reportInfo(g gameSession, r crash.Report, files []reportFile) 
 	line("退出时间", "%s", g.ended.Format(time.RFC3339))
 	line("退出状态", "%s", g.exit)
 	switch {
-	case !r.Crashed:
+	case !crashed(s.platform, g.exit, g.exitErr):
 		line("分析", "没有异常退出")
-	case len(r.Causes) == 0:
+	case len(g.causes) == 0:
 		line("分析", "异常退出，没有找到已知原因")
 	}
-	for _, c := range r.Causes {
+	for _, c := range g.causes {
 		line("可能原因", "%s %s", c.Kind, strings.Join(c.Details, "；"))
 	}
-	for _, f := range files {
-		if f.err != nil {
-			line("未能读取", "%s：%v", f.name, f.err)
+	for _, f := range g.files {
+		if f.failed {
+			line("未能读取", "%s", f.name)
 		}
+	}
+	if g.shared {
+		b.WriteString("同一游戏目录里还运行过别的游戏，分不清是谁写的崩溃报告和 latest.log，所以没有收录。\n")
 	}
 	b.WriteString("\n登录凭据和个人路径已去掉。日志里仍可能有玩家名、服务器地址和聊天内容，分享前请看一眼。\n")
 	return b.String()

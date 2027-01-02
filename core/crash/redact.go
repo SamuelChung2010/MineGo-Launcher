@@ -1,6 +1,7 @@
 package crash
 
 import (
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -9,16 +10,31 @@ import (
 	"unicode/utf8"
 )
 
-const hidden = "***"
+const (
+	hidden = "***"
+
+	slash    = `(?:[/\\]|%2F|%5C)`
+	userDirs = slash + `(?:Users|home|Documents(?: |%20|\+)and(?: |%20|\+)Settings)` + slash + `+`
+	// Any percent-encoded byte but a slash.
+	percentOther = `%(?:[013-46-9a-f][0-9a-f]|2[0-9a-e]|5[0-9abd-f])`
+)
 
 var (
 	// The account name is the directory below these, in every spelling:
 	// C:\Users\me, C:\\Users\\me in JSON, file:///Users/me, /home/me.
-	reUserDir = regexp.MustCompile(`(?i)([/\\](?:Users|home|Documents and Settings)[/\\]+)([^/\\:*?"<>|\r\n]+)([/\\])`)
+	// %2FUsers%2Fme in a URL's query.
+	reUserDir = regexp.MustCompile(`(?i)(` + userDirs + `)((?:[^/\\:*?"<>|\r\n%]|` + percentOther + `)+)(` + slash + `)`)
 	// The same at the end of a path.
-	reUserDirEnd = regexp.MustCompile(`(?i)([/\\](?:Users|home|Documents and Settings)[/\\]+)([^/\\:*?"<>|\s;,')\]]+)`)
+	reUserDirEnd = regexp.MustCompile(`(?i)(` + userDirs + `)((?:[^/\\:*?"<>|\s;,')\]%&]|` + percentOther + `)+)`)
 	// Environment and system properties in a JVM's hs_err file.
 	rePersonalValue = regexp.MustCompile(`(?im)\b((?:USER|USERNAME|LOGNAME|USERDOMAIN|USERDOMAIN_ROAMINGPROFILE|COMPUTERNAME|HOSTNAME|LOGONSERVER|user\.name)\s*=\s*)[^\r\n]*`)
+	// On a command line the value ends at a space.
+	reUserProperty = regexp.MustCompile(`(?i)(-Duser\.name=)(?:"[^"]*"|\S*)`)
+	// Credentials in JSON, also inside another string (\"refresh_token\":\"…),
+	// which the launcher's own redaction does not know.
+	reCredential = regexp.MustCompile(`(?i)([\w-]*(?:token|password|secret|authorization)\\*["']?\s*[:=]\s*\\*["']?(?:Bearer\s+)?)(?:[^\s"'\\,;&}<\]]|\\+[/u])+`)
+	// Microsoft's refresh tokens and JSON web tokens, wherever they are.
+	reTokenShape = regexp.MustCompile(`\bM\.[CR]\d+_[^\s"'\\,;&}<\]]+|\beyJ[\w-]{8,}\.[\w-]+(?:\.[\w-]*)?`)
 	// Account IDs on the game's command line.
 	reAccountArg = regexp.MustCompile(`(?i)(--(?:xuid|clientId|uuid)[\s=]+)\S+`)
 )
@@ -39,6 +55,9 @@ func (r Redactor) Redact(text string) string {
 	if r.Credentials != nil {
 		text = r.Credentials(text)
 	}
+	text = reCredential.ReplaceAllString(text, "${1}"+hidden)
+	text = reTokenShape.ReplaceAllString(text, hidden)
+	text = reUserProperty.ReplaceAllString(text, "${1}"+hidden)
 	text = reAccountArg.ReplaceAllString(text, "${1}"+hidden)
 	text = rePersonalValue.ReplaceAllString(text, "${1}"+hidden)
 	dirs := make([]string, 0, len(r.Dirs))
@@ -60,6 +79,9 @@ func (r Redactor) Redact(text string) string {
 		// already cover paths and the environment.
 		if utf8.RuneCountInString(name) >= 3 || len(name) > 3 {
 			text = replaceFold(text, name, hidden, true)
+			if escaped := url.PathEscape(name); escaped != name {
+				text = replaceFold(text, escaped, hidden, true)
+			}
 		}
 	}
 	return text
@@ -69,7 +91,10 @@ func (r Redactor) Redact(text string) string {
 // for JSON and as part of a URL.
 func spellings(dir string) []string {
 	slashed := strings.ReplaceAll(dir, `\`, "/")
-	out := []string{dir, strings.ReplaceAll(dir, `\`, `\\`), slashed, strings.ReplaceAll(slashed, " ", "%20")}
+	out := []string{
+		dir, strings.ReplaceAll(dir, `\`, `\\`), slashed, strings.ReplaceAll(slashed, " ", "%20"),
+		(&url.URL{Path: slashed}).EscapedPath(), url.PathEscape(dir), url.QueryEscape(dir), url.QueryEscape(slashed),
+	}
 	slices.Sort(out)
 	return slices.Compact(out)
 }
