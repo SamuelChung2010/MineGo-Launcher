@@ -1,10 +1,13 @@
 # MineGo CI: the gate every pull request passes before merging (docs/TESTING.md).
 #
-# Budget: the repository is private on GitHub Free, so Actions minutes are
-# limited and Windows/macOS minutes cost more than Linux ones. Linux runs every
-# check; Windows runs the tests (race detector included); macOS runs only on
-# demand (workflow_dispatch) until the repository is public. Draft pull requests
-# skip CI; marking one ready for review runs it.
+# Linux runs every check; Windows runs the tests (race detector included); macOS
+# runs only on demand (workflow_dispatch). Draft pull requests skip CI; marking
+# one ready for review runs it.
+#
+# Pull requests that change only documentation skip the builds and tests. Each
+# job decides that itself and skips steps, not the whole job: a matrix job
+# skipped by a job-level "if" never reports "Test (Linux)", and the required
+# check would wait forever.
 name: CI
 
 on:
@@ -15,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       macos:
-        description: "Also run the tests on macOS (costs 10x Linux minutes)"
+        description: "Also run the tests on macOS"
         type: boolean
         default: false
 
@@ -35,35 +38,68 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - &checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 2 # the pull request's merge commit and its parents
+      # Documentation only: every changed file is README.md or under docs/, and
+      # none is Go code. CHANGELOG.md does not count, a test reads it. Anything
+      # else, an error or an empty list included, runs the full CI.
+      - &scope
+        name: Is this a documentation-only pull request?
+        id: scope
+        shell: bash
+        run: |
+          docs_only=false
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] &&
+            git rev-parse --quiet --verify HEAD^2 >/dev/null &&
+            files=$(git -c core.quotePath=false diff --name-only --no-renames HEAD^1 HEAD) &&
+            [ -n "$files" ]; then
+            docs_only=true
+            while IFS= read -r file; do
+              case "$file" in
+                *.go) docs_only=false ;;
+                README.md | docs/*) ;;
+                *) docs_only=false ;;
+              esac
+            done <<< "$files"
+          fi
+          echo "docs_only=$docs_only" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - name: Go toolchain matches go.mod
+        if: steps.scope.outputs.docs_only != 'true'
         run: |
           want=$(sed -nE 's/^toolchain (go[0-9.]+)$/\1/p' go.mod)
           got=$(go env GOVERSION)
           echo "go.mod pins $want, runner has $got"
           test "$got" = "$want"
       - name: gofmt
+        if: steps.scope.outputs.docs_only != 'true'
         run: |
           files=$(git ls-files '*.go' | grep -v '^research/' | xargs gofmt -l)
           if [ -n "$files" ]; then echo "Run gofmt -w on:"; echo "$files"; exit 1; fi
       - name: go.mod and go.sum are tidy
+        if: steps.scope.outputs.docs_only != 'true'
         run: go mod tidy -diff
       - name: go vet (every desktop platform)
+        if: steps.scope.outputs.docs_only != 'true'
         run: |
           for os in windows linux darwin; do
             echo "== GOOS=$os"
             GOOS=$os go vet ./...
           done
       - name: MyGo native UI checks
+        if: steps.scope.outputs.docs_only != 'true'
         run: go tool mygo vet ./internal/gui
       - name: Core import rules
+        if: steps.scope.outputs.docs_only != 'true'
         run: go run ./tools/devflow archcheck
       - name: Secrets, large and forbidden files
         run: go run ./tools/devflow check-repo
       - name: Known vulnerabilities (govulncheck)
+        if: steps.scope.outputs.docs_only != 'true'
         uses: golang/govulncheck-action@v1
         with:
           go-version-file: go.mod
@@ -83,22 +119,27 @@ jobs:
     env:
       CGO_ENABLED: "1" # the race detector needs cgo
     steps:
-      - uses: actions/checkout@v7
+      - *checkout
+      - *scope
       - uses: actions/setup-go@v7
+        if: steps.scope.outputs.docs_only != 'true'
         with:
           go-version-file: go.mod
       - name: C compiler for the race detector
+        if: steps.scope.outputs.docs_only != 'true'
         shell: bash
         run: |
           gcc --version | head -1
           go env CC CGO_ENABLED
       - name: Build
+        if: steps.scope.outputs.docs_only != 'true'
         run: go build ./...
       - name: Unit and integration tests, race detector on
+        if: steps.scope.outputs.docs_only != 'true'
         run: go test -race -count=1 ./...
 
-  # One job for the six targets: Actions bills each job by the started minute,
-  # so a loop costs a few minutes where a six-job matrix costs twelve or more.
+  # One job for the six targets: one required check, one runner. Both builds use
+  # -trimpath, so the second reuses what the first compiled.
   cross-build:
     name: Cross-build
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
@@ -107,16 +148,19 @@ jobs:
     env:
       CGO_ENABLED: "0" # MyGo needs no cgo; releases are built this way
     steps:
-      - uses: actions/checkout@v7
+      - *checkout
+      - *scope
       - uses: actions/setup-go@v7
+        if: steps.scope.outputs.docs_only != 'true'
         with:
           go-version-file: go.mod
       - name: Build every package and the app for each desktop target
+        if: steps.scope.outputs.docs_only != 'true'
         run: |
           for target in windows/amd64 windows/arm64 linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
             export GOOS=${target%/*} GOARCH=${target#*/}
             echo "== $GOOS/$GOARCH"
-            go build ./...
+            go build -trimpath ./...
             go build -trimpath -o "$RUNNER_TEMP/minego-$GOOS-$GOARCH" ./cmd/minego
           done
 
