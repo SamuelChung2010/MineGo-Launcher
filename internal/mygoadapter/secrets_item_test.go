@@ -1,0 +1,472 @@
+package mygoadapter
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/SamuelChung2010/MineGo/core/account"
+	"github.com/egoist/mygo"
+)
+
+// fakeKeychain is a login keychain in memory. Both formats and several
+// processes share it.
+type fakeKeychain struct {
+	items map[string]fakeItem
+	reads int // each may ask for the password
+	adds  int // a new item forgets what the user allowed
+	// fail, if set, decides whether an operation fails.
+	fail func(op, key string) error
+	// attrErr fails every look at attributes.
+	attrErr error
+	// garble changes what is stored.
+	garble func([]byte) []byte
+}
+
+type fakeItem struct {
+	value    []byte
+	modified time.Time
+}
+
+func (k *fakeKeychain) check(op, key string) error {
+	if k.fail == nil {
+		return nil
+	}
+	return k.fail(op, key)
+}
+
+func (k *fakeKeychain) Get(key string) ([]byte, error) {
+	it, ok := k.items[key]
+	if !ok {
+		return nil, mygo.ErrSecretNotFound
+	}
+	k.reads++
+	if err := k.check("get", key); err != nil {
+		return nil, err
+	}
+	return bytes.Clone(it.value), nil
+}
+
+func (k *fakeKeychain) set(key string, value []byte) error {
+	if err := k.check("set", key); err != nil {
+		return err
+	}
+	if _, ok := k.items[key]; !ok {
+		k.adds++
+	}
+	if k.garble != nil {
+		value = k.garble(value)
+	}
+	// The coarsest time a keychain keeps.
+	k.items[key] = fakeItem{bytes.Clone(value), time.Now().Truncate(time.Second)}
+	return nil
+}
+
+func (k *fakeKeychain) Delete(key string) error {
+	if err := k.check("delete", key); err != nil {
+		return err
+	}
+	delete(k.items, key)
+	return nil
+}
+
+func (k *fakeKeychain) Modified(key string) (time.Time, error) {
+	it, ok := k.items[key]
+	switch {
+	case k.attrErr != nil:
+		return time.Time{}, k.attrErr
+	case !ok:
+		return time.Time{}, mygo.ErrSecretNotFound
+	}
+	return it.modified, nil
+}
+
+// oldSide is the keychain through MyGo, with its limit.
+type oldSide struct{ *fakeKeychain }
+
+func (k oldSide) Set(key string, value []byte, _ ...mygo.SecretOptions) error {
+	if len(value) > mygo.MaxSecretSize {
+		return errors.New("too large")
+	}
+	return k.set(key, value)
+}
+
+type newSide struct{ *fakeKeychain }
+
+func (k newSide) Set(key string, value []byte) error { return k.set(key, value) }
+
+func newFakeKeychain() *fakeKeychain { return &fakeKeychain{items: make(map[string]fakeItem)} }
+
+// open is MineGo's new version starting, openOld v0.5.0.
+func (k *fakeKeychain) open() *itemStore     { return newItemStore(oldSide{k}, newSide{k}) }
+func (k *fakeKeychain) openOld() secretStore { return secretStore{oldSide{k}} }
+
+func (k *fakeKeychain) want(t *testing.T, s account.SecretStore, key, want string) {
+	t.Helper()
+	if got, err := s.Get(key); err != nil || got != want {
+		t.Fatalf("Get = %.20q (%d bytes), %v; want %.20q", got, len(got), err, want)
+	}
+}
+
+const testKey = "client/msa:1"
+
+// Made up, as long as real sessions can be.
+func fakeSession(name string) string { return name + strings.Repeat(".fake-token", 400) }
+
+func TestItemStoreKeepsOneItem(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		k := newFakeKeychain()
+		s := k.open()
+		if _, err := s.Get(testKey); !errors.Is(err, account.ErrNotFound) {
+			t.Fatalf("empty keychain: %v", err)
+		}
+		for i := range 5 {
+			if err := s.Set(testKey, fakeSession(fmt.Sprint(i))); err != nil {
+				t.Fatal(err)
+			}
+			k.want(t, k.open(), testKey, fakeSession(fmt.Sprint(i)))
+		}
+		if len(k.items) != 1 || k.adds != 1 {
+			t.Errorf("%d items, %d added", len(k.items), k.adds)
+		}
+		if err := s.Set(testKey, ""); err == nil {
+			t.Error("stored an empty secret")
+		}
+		if err := s.Delete(testKey); err != nil || len(k.items) != 0 {
+			t.Errorf("Delete: %v, %d items left", err, len(k.items))
+		}
+		if _, err := s.Get(testKey); !errors.Is(err, account.ErrNotFound) {
+			t.Errorf("after Delete: %v", err)
+		}
+	})
+}
+
+func TestItemStoreTakesTheOldFormatOver(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		old := newFakeKeychain()
+		if err := old.openOld().Set(testKey, fakeSession("old")); err != nil {
+			t.Fatal(err)
+		}
+		k := &fakeKeychain{items: maps.Clone(old.items)}
+		k.want(t, k.open(), testKey, fakeSession("old"))
+		if len(k.items) != 1 {
+			t.Errorf("%d items after the takeover", len(k.items))
+		}
+		k.want(t, k.open(), testKey, fakeSession("old"))
+
+		// Stop at every single step, as a failure and as a crash.
+		for step := 1; ; step++ {
+			k := &fakeKeychain{items: maps.Clone(old.items)}
+			n, stopped := 0, false
+			k.fail = func(op, _ string) error {
+				if op != "get" {
+					n++
+				}
+				if n >= step {
+					stopped = stopped || op != "get"
+					if op != "get" {
+						return errors.New("refused")
+					}
+				}
+				return nil
+			}
+			k.want(t, k.open(), testKey, fakeSession("old"))
+			if !stopped {
+				break
+			}
+			// Still refused, then allowed.
+			k.want(t, k.open(), testKey, fakeSession("old"))
+			k.fail = nil
+			k.want(t, k.open(), testKey, fakeSession("old"))
+			if len(k.items) != 1 {
+				t.Errorf("step %d: %d items left", step, len(k.items))
+			}
+		}
+
+		// What was stored is not what was written.
+		k = &fakeKeychain{items: maps.Clone(old.items), garble: func(b []byte) []byte { return b[:len(b)-1] }}
+		k.want(t, k.open(), testKey, fakeSession("old"))
+		if _, ok := k.items[testKey]; !ok {
+			t.Error("removed the old login without a good copy")
+		}
+		k.want(t, k.open(), testKey, fakeSession("old"))
+	})
+}
+
+func TestItemStoreAfterADowngrade(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		k := newFakeKeychain()
+		if err := k.openOld().Set(testKey, fakeSession("first")); err != nil {
+			t.Fatal(err)
+		}
+		k.want(t, k.open(), testKey, fakeSession("first"))
+
+		// The old version finds nothing, and can sign in and out.
+		if _, err := k.openOld().Get(testKey); !errors.Is(err, account.ErrNotFound) {
+			t.Fatalf("the old version sees %v", err)
+		}
+		if err := k.openOld().Set(testKey, fakeSession("second")); err != nil {
+			t.Fatal(err)
+		}
+		k.want(t, k.openOld(), testKey, fakeSession("second"))
+
+		// Back in the new version the later login counts, also while the
+		// old one cannot be removed.
+		k.fail = func(op, _ string) error {
+			if op == "delete" {
+				return errors.New("refused")
+			}
+			return nil
+		}
+		for range 3 {
+			k.want(t, k.open(), testKey, fakeSession("second"))
+		}
+		// A refreshed login counts over the one it replaced.
+		if err := k.open().Set(testKey, fakeSession("third")); err != nil {
+			t.Fatal(err)
+		}
+		k.want(t, k.open(), testKey, fakeSession("third"))
+
+		// Neither may survive a removal.
+		if err := k.open().Delete(testKey); err == nil {
+			t.Error("a failed removal went unnoticed")
+		}
+		k.fail = nil
+		if err := k.open().Delete(testKey); err != nil || len(k.items) != 0 {
+			t.Errorf("Delete: %v, %d items left", err, len(k.items))
+		}
+	})
+}
+
+// A removal that stops anywhere reports it, and never leaves an older login
+// in place of the current one.
+func TestItemStoreInterruptedRemoval(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for step := 1; ; step++ {
+			k := newFakeKeychain()
+			s := k.open()
+			if err := s.Set(testKey, fakeSession("new")); err != nil {
+				t.Fatal(err)
+			}
+			if err := k.openOld().Set(testKey, fakeSession("newer")); err != nil {
+				t.Fatal(err)
+			}
+			n := 0
+			k.fail = func(op, _ string) error {
+				if op == "delete" {
+					if n++; n == step {
+						return errors.New("refused")
+					}
+				}
+				return nil
+			}
+			err := s.Delete(testKey)
+			if n < step {
+				if err != nil || len(k.items) != 0 {
+					t.Errorf("Delete: %v, %d items left", err, len(k.items))
+				}
+				return
+			}
+			if err == nil {
+				t.Errorf("step %d: no error", step)
+			}
+			k.fail = nil
+			if err := s.Delete(testKey); err != nil || len(k.items) != 0 {
+				t.Errorf("step %d again: %v, %d items left", step, err, len(k.items))
+			}
+		}
+	})
+}
+
+func TestItemStoreReadsOnceForALaunch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		k := newFakeKeychain()
+		if err := k.open().Set(testKey, "a"); err != nil {
+			t.Fatal(err)
+		}
+		other := k.open() // another MineGo
+		var s *itemStore
+		begin := func() {
+			t.Helper()
+			time.Sleep(time.Minute)
+			s = k.open()
+			k.want(t, s, testKey, "a")
+			k.reads = 0
+		}
+		begin()
+		time.Sleep(time.Minute)
+		k.want(t, s, testKey, "a")
+		if k.reads != 0 {
+			t.Errorf("the second check read %d items", k.reads)
+		}
+		time.Sleep(cacheFor)
+		synctest.Wait()
+		if len(s.cache) != 0 {
+			t.Error("the secret stays in memory")
+		}
+
+		for _, tc := range []struct {
+			name   string
+			change func() error
+			want   string
+			err    error
+		}{
+			{name: "removed elsewhere", change: func() error { return other.Delete(testKey) }, err: account.ErrNotFound},
+			{name: "changed elsewhere", change: func() error { return other.Set(testKey, "b") }, want: "b"},
+			{name: "changed by an old version", change: func() error { return k.openOld().Set(testKey, "c") }, want: "c"},
+			{name: "changed here", change: func() error { return s.Set(testKey, "d") }, want: "d"},
+			{name: "removed here", change: func() error { return s.Delete(testKey) }, err: account.ErrNotFound},
+			{name: "attributes refused", change: func() error { k.attrErr = errors.New("refused"); return nil }, want: "a"},
+			{name: "item refused", change: func() error {
+				k.attrErr = errors.New("refused")
+				k.fail = func(string, string) error { return errors.New("refused") }
+				return nil
+			}, err: errors.New("refused")},
+		} {
+			begin()
+			if err := tc.change(); err != nil {
+				t.Fatal(err)
+			}
+			got, err := s.Get(testKey)
+			if got != tc.want || (err == nil) != (tc.err == nil) || errors.Is(tc.err, account.ErrNotFound) && !errors.Is(err, account.ErrNotFound) {
+				t.Errorf("%s: %q, %v", tc.name, got, err)
+			}
+			k.attrErr, k.fail = nil, nil
+			if err := k.open().Set(testKey, "a"); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// Two changes within one second look the same.
+		time.Sleep(time.Minute)
+		if err := other.Set(testKey, "a"); err != nil {
+			t.Fatal(err)
+		}
+		s = k.open()
+		k.want(t, s, testKey, "a")
+		if err := other.Set(testKey, "b"); err != nil {
+			t.Fatal(err)
+		}
+		k.want(t, s, testKey, "b")
+	})
+}
+
+// The account rules of Core hold with the remembered values.
+func TestItemStoreWithManagers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := context.Background()
+		k := newFakeKeychain()
+		files, err := account.NewFileStore(filepath.Join(t.TempDir(), "accounts.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		process := func() *account.Manager { return account.NewManager(files, k.open(), nil, "client", time.Now) }
+		ids := []string{"00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"}
+		signIn := func(uuid string) {
+			t.Helper()
+			a := account.Account{ID: "msa:" + uuid, UUID: uuid, Kind: account.Microsoft, Name: "Fake", Verified: true, ExpiresAt: time.Now().Add(24 * time.Hour)}
+			raw, err := json.Marshal(map[string]any{"Profile": a, "Refresh": fakeSession("r"), "Access": fakeSession("a")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := k.openOld().Set("client/"+a.ID, string(raw)); err != nil {
+				t.Fatal(err)
+			}
+			if err := files.Save(ctx, a); err != nil {
+				t.Fatal(err)
+			}
+		}
+		signIn(ids[0])
+		signIn(ids[1])
+		one, two := "msa:"+ids[0], "msa:"+ids[1]
+		if err := process().BindOffline(ctx, "Steve", one); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Minute)
+
+		m := process()
+		for range 2 {
+			if a, err := m.Player(ctx, one, ""); err != nil || a.AccessToken != fakeSession("a") {
+				t.Fatalf("online player: %v", err)
+			}
+		}
+		k.reads = 0
+		m = process()
+		for range 2 {
+			if _, err := m.Player(ctx, "", "Steve"); err != nil {
+				t.Fatalf("offline player: %v", err)
+			}
+		}
+		if k.reads != 2 {
+			t.Errorf("an offline launch reads %d items", k.reads)
+		}
+
+		// The name goes to another account in another process.
+		time.Sleep(time.Minute)
+		m = process()
+		if _, err := m.Player(ctx, "", "Steve"); err != nil {
+			t.Fatal(err)
+		}
+		other := process()
+		if err := other.RemoveOffline(ctx, "Steve", one); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.Player(ctx, "", "Steve"); err == nil {
+			t.Error("a removed name can still play")
+		}
+		if err := other.BindOffline(ctx, "Steve", two); err != nil {
+			t.Fatal(err)
+		}
+		if a, err := m.Player(ctx, "", "Steve"); err != nil || a.Owner != two {
+			t.Errorf("the name belongs to %q, %v", a.Owner, err)
+		}
+
+		// Only the protected part is gone: accounts.json still lists it.
+		time.Sleep(time.Minute)
+		m = process()
+		if _, err := m.Player(ctx, two, ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := k.open().Delete("client/" + two); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.Player(ctx, two, ""); err == nil {
+			t.Error("an account without its login can still play")
+		}
+		if _, err := m.Player(ctx, "", "Steve"); err == nil {
+			t.Error("a name whose owner is signed out can still play")
+		}
+
+		if err := process().Remove(ctx, one); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.Player(ctx, one, ""); err == nil {
+			t.Error("an account removed elsewhere can still play")
+		}
+		for key := range k.items {
+			if strings.Contains(key, "msa:") {
+				t.Errorf("%s is left", key)
+			}
+		}
+	})
+}
+
+func TestItemRecord(t *testing.T) {
+	raw := encodeItem("nonce", "a:b:c")
+	if r, v, ok := decodeItem(raw); !ok || r != "nonce" || v != "a:b:c" {
+		t.Errorf("decoded %q %q %v", r, v, ok)
+	}
+	for _, bad := range []string{"", "x", "2:a:b:c", string(raw[:len(raw)-1]), "3" + string(raw[1:])} {
+		if _, _, ok := decodeItem([]byte(bad)); ok {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}

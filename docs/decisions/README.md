@@ -19,6 +19,7 @@
 | [0012](0012-upgrade-mygo-beta15.md) | MyGo 与 CLI 升级并锁定到 v1.0.0-beta.15（修订 0001、0011） | 已采纳（项目负责人，2026-12-24） |
 | [0013](0013-auto-update-mygo-updater.md) | 自动更新用 MyGo 自带的更新器，更新包用 Ed25519 签名，从 GitHub 最新 Release 获取 | 提议（待项目负责人批准合并） |
 | [0014](0014-merge-autoclose-decouple-cleanup.md) | 合并后自动关闭 Issue，本机清理不再改 Issue 状态（修订 0005、0006） | 已采纳（项目负责人，2026-12-24） |
+| [0015](0015-macos-one-keychain-item.md) | macOS 上每个账户在钥匙串中只存一条记录，直接调用 Security 框架写入 | 提议（待项目负责人批准合并） |
 
 ## 模板
 

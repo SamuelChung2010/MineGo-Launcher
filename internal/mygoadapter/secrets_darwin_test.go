@@ -1,0 +1,87 @@
+package mygoadapter
+
+import (
+	"crypto/rand"
+	"errors"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo"
+)
+
+// What can be tested without the keychain: nothing here calls SecItem*.
+func TestKeychainQuery(t *testing.T) {
+	err := call(func(k *securityAPI) error {
+		data, wipe := k.secret([]byte("fake"))
+		defer wipe()
+		if n := k.dataLen(data); n != 4 || *k.dataBytes(data) != 'f' {
+			t.Errorf("%d bytes", n)
+		}
+		q := k.query("service", "key", [2]uintptr{k.valueData, data}, [2]uintptr{k.authUI, k.authUIFail})
+		defer k.release(q)
+		if k.getValue(q, k.valueData) != data || k.getValue(q, k.class) != k.genericPassword || k.getValue(q, k.attrAccount) == 0 || k.getValue(q, k.attrLabel) != 0 {
+			t.Error("the query lacks something")
+		}
+		if k.getValue(q, k.dataProtection) != k.cfFalse {
+			t.Error("the query is not for the login keychain alone")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfTime(0.5); !got.Equal(time.Date(2001, 1, 1, 0, 0, 0, 5e8, time.UTC)) {
+		t.Errorf("cfTime = %v", got)
+	}
+	if err := status("update", -25293); err == nil || !strings.Contains(err.Error(), "-25293") {
+		t.Errorf("status = %v", err)
+	}
+	if !errors.Is(status("x", errSecItemNotFound), mygo.ErrSecretNotFound) {
+		t.Error("a missing item is not recognized")
+	}
+}
+
+// The real keychain, on GitHub's throwaway machines only: elsewhere it would
+// ask the user for a password.
+func TestRealKeychain(t *testing.T) {
+	if os.Getenv("GITHUB_ACTIONS") != "true" {
+		t.Skip("uses the login keychain")
+	}
+	service := "io.github.samuelchung2010.minego.test." + rand.Text()
+	m := mygo.Secrets.Service(service)
+	c := keychain{m, service}
+	s := newItemStore(m, c)
+	t.Cleanup(func() { _ = s.Delete("k") })
+
+	if _, err := c.Modified("k"); !errors.Is(err, mygo.ErrSecretNotFound) {
+		t.Fatalf("a missing item: %v", err)
+	}
+	if err := (secretStore{m}).Set("k", fakeSession("old")); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{fakeSession("old"), fakeSession("new"), "short"} {
+		if want != fakeSession("old") {
+			if err := s.Set("k", want); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got, err := s.Get("k"); err != nil || got != want {
+			t.Fatalf("Get = %d bytes, %v", len(got), err)
+		}
+		at, err := c.Modified("k" + itemSuffix)
+		if d := time.Since(at); err != nil || d < -2*time.Second || d > time.Minute {
+			t.Fatalf("modified %v ago, %v", d, err)
+		}
+	}
+	if _, err := m.Get("k"); !errors.Is(err, mygo.ErrSecretNotFound) {
+		t.Errorf("the old format is left: %v", err)
+	}
+	if err := s.Delete("k"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Modified("k" + itemSuffix); !errors.Is(err, mygo.ErrSecretNotFound) {
+		t.Errorf("after Delete: %v", err)
+	}
+}
