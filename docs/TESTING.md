@@ -23,9 +23,16 @@
 |---|---|
 | Checks | 工具链与 go.mod 一致；`gofmt`；`go mod tidy -diff`；windows/linux/darwin 三平台 `go vet`；`go tool mygo vet ./internal/gui`；`devflow archcheck`（Core 导入规则）；`devflow check-repo`（凭据、>1 MiB 文件、jar/exe/zip 等禁止文件）；govulncheck |
 | Test (Linux)、Test (Windows) | `go build ./...`；`go test -race -count=1 ./...`（含 MyGo 原生 UI 的 `ui.NewTester` 测试） |
-| Cross-build | 一个作业依次为 6 个目标编译全部包与 `cmd/minego`（Actions 按作业计费，合并成一个作业更省） |
-| Test (macOS) | 仅手动触发（私有仓库的 macOS 分钟按 10 倍计） |
+| Cross-build | 一个作业依次为 6 个目标编译全部包与 `cmd/minego`，两步都用 `-trimpath`，后一步复用前一步的编译结果 |
+| Test (macOS) | 仅手动触发 |
 | Task record | PR 来自 `task/NNN-slug`、正文 `Refs #NNN`、填写 Agent 与 Machine、不用关闭关键字 |
+
+只改文档的 PR 不编译、不跑测试，只做 `devflow check-repo` 和 Task record。各作业照常启动并显示通过，
+但这时的通过不代表编译或测试通过。
+
+- 算只改文档：改动的文件全部是根目录的 `README.md` 或在 `docs/` 下，且没有 `.go` 文件。
+- 不算：改了其他任何文件，包括 `CHANGELOG.md`（有测试读取它）。把代码文件移进 `docs/` 也不算。
+- 判断不出来时跑完整 CI。推送 main 总是跑完整 CI。
 
 本地提交前至少运行：`gofmt -l .`、`go vet ./...`、`go test -race ./...`（改了 GUI 再加 `go tool mygo vet ./internal/gui`）。
 Windows 上 `-race` 需要 cgo 与 gcc（m1 使用 MSYS2 ucrt64 的 gcc）。
