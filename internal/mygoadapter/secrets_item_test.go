@@ -24,7 +24,6 @@ import (
 type fakeKeychain struct {
 	items map[string]fakeItem
 	reads int // each may ask for the password
-	adds  int // a new item forgets what the user allowed
 	// fail, if set, decides whether an operation fails.
 	fail func(op, key string) error
 	// attrErr fails every look at attributes.
@@ -62,9 +61,6 @@ func (k *fakeKeychain) Get(key string) ([]byte, error) {
 func (k *fakeKeychain) set(key string, value []byte) error {
 	if err := k.check("set", key); err != nil {
 		return err
-	}
-	if _, ok := k.items[key]; !ok {
-		k.adds++
 	}
 	if k.garble != nil {
 		value = k.garble(value)
@@ -105,7 +101,15 @@ func (k oldSide) Set(key string, value []byte, _ ...mygo.SecretOptions) error {
 
 type newSide struct{ *fakeKeychain }
 
-func (k newSide) Set(key string, value []byte) error { return k.set(key, value) }
+func (k newSide) Add(key string, value []byte) error {
+	if err := k.check("add", key); err != nil {
+		return err
+	}
+	if _, ok := k.items[key]; ok {
+		return errors.New("duplicate")
+	}
+	return k.set(key, value)
+}
 
 func newFakeKeychain() *fakeKeychain {
 	return &fakeKeychain{process: make(chan struct{}, 1), items: make(map[string]fakeItem)}
@@ -145,8 +149,8 @@ func TestItemStoreKeepsOneItem(t *testing.T) {
 			}
 			k.want(t, k.open(), testKey, fakeSession(fmt.Sprint(i)))
 		}
-		if len(k.items) != 1 || k.adds != 1 {
-			t.Errorf("%d items, %d added", len(k.items), k.adds)
+		if len(k.items) != 1 {
+			t.Errorf("%d items", len(k.items))
 		}
 		if err := s.Set(testKey, ""); err == nil {
 			t.Error("stored an empty secret")
@@ -157,6 +161,97 @@ func TestItemStoreKeepsOneItem(t *testing.T) {
 		}
 		if _, err := s.Get(testKey); !errors.Is(err, account.ErrNotFound) {
 			t.Errorf("after Delete: %v", err)
+		}
+	})
+}
+
+// Another program may make an item under the name that it can read.
+func TestItemStoreNeverWritesIntoAnItem(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const name = testKey + itemSuffix
+		for _, planted := range []string{"garbage", string(encodeItem("", "looks right"))} {
+			for _, old := range []bool{false, true} {
+				k := newFakeKeychain()
+				k.items[name] = fakeItem{value: []byte(planted)}
+				deleted := false
+				k.fail = func(op, key string) error {
+					deleted = deleted || op == "delete" && key == name
+					if op == "set" && key == name && !deleted {
+						t.Error("wrote into the item of another program")
+					}
+					return nil
+				}
+				if old { // the takeover
+					if err := k.openOld().Set(testKey, fakeSession("mine")); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := k.open().Set(testKey, fakeSession("mine")); err != nil {
+					t.Fatal(err)
+				}
+				k.want(t, k.open(), testKey, fakeSession("mine"))
+				if !deleted {
+					t.Error("kept the item of another program")
+				}
+			}
+		}
+
+		// It can also come between the removal and the new item.
+		for _, old := range []bool{false, true} {
+			k := newFakeKeychain()
+			k.fail = func(op, _ string) error {
+				if op == "add" {
+					k.items[name] = fakeItem{value: []byte("planted")}
+				}
+				return nil
+			}
+			if old {
+				if err := k.openOld().Set(testKey, fakeSession("mine")); err != nil {
+					t.Fatal(err)
+				}
+				k.want(t, k.open(), testKey, fakeSession("mine"))
+			} else if err := k.open().Set(testKey, fakeSession("mine")); err == nil {
+				t.Error("no error")
+			}
+			if string(k.items[name].value) != "planted" {
+				t.Error("wrote into the item of another program")
+			}
+		}
+	})
+}
+
+// A new login that cannot be stored leaves the last one.
+func TestItemStoreRestores(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, remembered := range []bool{false, true} {
+			k := newFakeKeychain()
+			if err := k.open().Set(testKey, fakeSession("last")); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(time.Minute)
+			s := k.open()
+			if remembered {
+				k.want(t, s, testKey, fakeSession("last"))
+			}
+			k.reads = 0
+			failed := false
+			k.fail = func(op, _ string) error {
+				if op == "add" && !failed {
+					failed = true
+					return errors.New("refused")
+				}
+				return nil
+			}
+			if err := s.Set(testKey, fakeSession("next")); err == nil {
+				t.Error("no error")
+			}
+			if remembered && k.reads != 0 {
+				t.Errorf("read %d items just read", k.reads)
+			}
+			k.want(t, s, testKey, fakeSession("last"))
+			if err := s.Set(testKey, fakeSession("next")); err != nil {
+				t.Fatal(err)
+			}
+			k.want(t, k.open(), testKey, fakeSession("next"))
 		}
 	})
 }
@@ -250,8 +345,8 @@ func TestItemStoreAfterADowngrade(t *testing.T) {
 
 		// Back in the new version the later login counts, also while the
 		// old one cannot be removed.
-		k.fail = func(op, _ string) error {
-			if op == "delete" {
+		k.fail = func(op, key string) error {
+			if op == "delete" && !strings.HasSuffix(key, itemSuffix) {
 				return errors.New("refused")
 			}
 			return nil
@@ -287,8 +382,8 @@ func TestItemStoreInterruptedRemoval(t *testing.T) {
 	t.Run("record counts", func(t *testing.T) {
 		interruptRemoval(t, "current", func(k *fakeKeychain) error {
 			err := k.openOld().Set(testKey, fakeSession("older"))
-			k.fail = func(op, _ string) error {
-				if op == "delete" {
+			k.fail = func(op, key string) error {
+				if op == "delete" && !strings.HasSuffix(key, itemSuffix) {
 					return errors.New("refused")
 				}
 				return nil
@@ -346,7 +441,7 @@ func TestItemStoreBetweenProcesses(t *testing.T) {
 			done := make(chan error, 1)
 			started := false
 			k.fail = func(op, _ string) error {
-				if op == "set" && !started {
+				if op == "add" && !started {
 					// The first process has read the old login.
 					started = true
 					go func() {
@@ -603,6 +698,7 @@ func TestItemStoreAfterAnOldVersionRemoved(t *testing.T) {
 			if err := start(k.open()).BindOffline(ctx, "Steve", id); err != nil {
 				t.Fatal(err)
 			}
+			time.Sleep(time.Minute)
 			signIn(k.openOld(), "old")
 			time.Sleep(2 * time.Hour) // expired
 			old := start(k.openOld())
@@ -634,10 +730,25 @@ func TestItemStoreAfterAnOldVersionRemoved(t *testing.T) {
 			if _, err := old.Player(ctx, id, ""); !errors.Is(err, account.ErrInvalidRefresh) {
 				t.Fatalf("old version: %v", err)
 			}
-			// Upgraded: the earlier login counts until it is refused as well.
+			// Upgraded: the earlier login is left, but it is not the last one.
 			m := start(k.open())
+			if list, err := m.List(ctx); err != nil || len(list) != 2 || list[0].Verified || list[1].Verified {
+				t.Errorf("accounts after the refusal: %+v, %v", list, err)
+			}
+			requests = 0
+			if _, err := m.Player(ctx, "", "Steve"); err == nil {
+				t.Error("the offline name can play after the refusal")
+			}
+			if _, err := m.Player(ctx, id, ""); err == nil || requests != 0 {
+				t.Errorf("used the earlier login: %v", err)
+			}
+			if err := m.BindOffline(ctx, "Alex", id); err == nil {
+				t.Error("the account can take a name after the refusal")
+			}
+			// Signing in again makes it all good.
+			signIn(k.open(), "again")
 			if _, err := m.Player(ctx, "", "Steve"); err != nil {
-				t.Errorf("offline before the refresh: %v", err)
+				t.Errorf("after signing in again: %v", err)
 			}
 			// Even one left in both formats goes completely.
 			signIn(k.openOld(), "both")

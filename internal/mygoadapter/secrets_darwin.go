@@ -38,8 +38,7 @@ type keychain struct {
 }
 
 const (
-	errSecItemNotFound  = -25300
-	errSecDuplicateItem = -25299
+	errSecItemNotFound = -25300
 
 	kCFStringEncodingUTF8 = 0x08000100
 )
@@ -62,7 +61,6 @@ type securityAPI struct {
 	poolPush         func() uintptr
 	poolPop          func(uintptr)
 	add, copy        func(query uintptr, result *uintptr) int32
-	update           func(query, changes uintptr) int32
 	dictKeys, values uintptr
 
 	class, genericPassword, attrService, attrAccount, attrLabel uintptr
@@ -119,7 +117,6 @@ var security = sync.OnceValues(func() (k *securityAPI, err error) {
 	}
 	purego.RegisterLibFunc(&k.add, sec, "SecItemAdd")
 	purego.RegisterLibFunc(&k.copy, sec, "SecItemCopyMatching")
-	purego.RegisterLibFunc(&k.update, sec, "SecItemUpdate")
 	purego.RegisterLibFunc(&k.poolPush, objc, "objc_autoreleasePoolPush")
 	purego.RegisterLibFunc(&k.poolPop, objc, "objc_autoreleasePoolPop")
 	return k, nil
@@ -183,31 +180,17 @@ func status(op string, s int32) error {
 	return fmt.Errorf("keychain: %s failed (OSStatus %d)", op, s)
 }
 
-// Set changes the item's value and nothing else, or adds the item.
-func (c keychain) Set(key string, value []byte) error {
-	if len(value) == 0 {
-		return errors.New("keychain: empty value") // an update would keep the old one
-	}
+// Add makes the item. Without an access object the keychain lets only the
+// program that makes an item read it without asking.
+func (c keychain) Add(key string, value []byte) error {
 	return call(func(k *securityAPI) error {
 		data, wipe := k.secret(value)
 		defer wipe()
-		query := k.query(c.service, key)
-		defer k.release(query)
-		changes := k.dict([2]uintptr{k.valueData, data})
-		defer k.release(changes)
-		s := k.update(query, changes)
-		if s != errSecItemNotFound {
-			return status("update", s)
-		}
 		label := k.str(c.service)
 		defer k.release(label)
 		item := k.query(c.service, key, [2]uintptr{k.valueData, data}, [2]uintptr{k.attrLabel, label})
 		defer k.release(item)
-		if s = k.add(item, nil); s == errSecDuplicateItem {
-			// Another process added it since.
-			return status("update", k.update(query, changes))
-		}
-		return status("add", s)
+		return status("add", k.add(item, nil))
 	})
 }
 

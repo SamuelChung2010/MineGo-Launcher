@@ -29,9 +29,9 @@ const (
 // mygo.ErrSecretNotFound for a missing one.
 type itemBackend interface {
 	Get(key string) ([]byte, error)
-	// Set changes an existing item in place, so that the system keeps what
-	// the user allowed.
-	Set(key string, value []byte) error
+	// Add makes a new item that only this program may read without asking. It
+	// fails if there is one.
+	Add(key string, value []byte) error
 	Delete(key string) error
 	// Modified tells when the item changed last, without asking the user.
 	Modified(key string) (time.Time, error)
@@ -92,7 +92,7 @@ func (s *itemStore) Get(key string) (string, error) {
 			return "", err
 		}
 		// Until this succeeds the old format stays in use.
-		_ = s.replace(key, st.old, value)
+		_ = s.replace(key, st, value)
 		return value, nil
 	case !st.found:
 		return "", account.ErrNotFound
@@ -110,6 +110,7 @@ func (s *itemStore) Get(key string) (string, error) {
 // itemState is what both formats hold for a key.
 type itemState struct {
 	found, valid bool // the record is there, and intact
+	replaces     string
 	value        string
 	old          generation // count is 0 without one
 	useOld       bool       // old counts, not the record
@@ -122,21 +123,31 @@ func (s *itemStore) state(key string) (itemState, error) {
 	}
 	defer clear(raw)
 	st := itemState{found: err == nil}
-	var replaces string
-	replaces, st.value, st.valid = decodeItem(raw)
+	st.replaces, st.value, st.valid = decodeItem(raw)
 	if st.old, err = s.old.current(key); err != nil { // no prompt when there is none
 		return itemState{}, err
 	}
-	st.useOld = st.old.count > 0 && !(st.valid && replaces == nonceOf(key, st.old))
+	st.useOld = st.old.count > 0 && !(st.valid && st.replaces == nonceOf(key, st.old))
 	return st, nil
 }
 
-// replace writes the record and removes generation g, if there is one, once
-// the record reads back the same.
-func (s *itemStore) replace(key string, g generation, value string) error {
+// replace writes the record over st and removes the old generation, if there
+// is one, once the record reads back the same.
+func (s *itemStore) replace(key string, st itemState, value string) error {
+	g := st.old
 	raw := encodeItem(nonceOf(key, g), value)
 	defer clear(raw)
-	if err := s.items.Set(key+itemSuffix, raw); err != nil {
+	// Never in place: an item that another program made first could let others
+	// read it, and would go on doing so.
+	if err := s.items.Delete(key + itemSuffix); err != nil {
+		return err
+	}
+	if err := s.items.Add(key+itemSuffix, raw); err != nil {
+		if st.valid && !st.useOld {
+			last := encodeItem(st.replaces, st.value)
+			defer clear(last)
+			_ = s.items.Add(key+itemSuffix, last)
+		}
 		return err
 	}
 	if g.count == 0 {
@@ -165,7 +176,6 @@ func (s *itemStore) removeOld(key string, g generation) error {
 func (s *itemStore) Set(key, value string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.forget(key)
 	if len(value) == 0 || len(value) > 64*mygo.MaxSecretSize {
 		return account.ErrCredentials
 	}
@@ -174,11 +184,15 @@ func (s *itemStore) Set(key, value string) error {
 		return err
 	}
 	defer unlock()
-	g, err := s.old.current(key)
-	if err != nil {
-		return err
+	st := itemState{valid: true}
+	var ok bool
+	if st.value, ok = s.cached(key); !ok { // else there is no old format
+		if st, err = s.state(key); err != nil {
+			return err
+		}
 	}
-	return s.replace(key, g, value)
+	s.forget(key)
+	return s.replace(key, st, value)
 }
 
 // Delete removes what does not count first. Were it interrupted in the other

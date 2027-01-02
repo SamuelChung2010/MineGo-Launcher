@@ -1,9 +1,11 @@
 package mygoadapter
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -94,7 +96,10 @@ func TestRealKeychain(t *testing.T) {
 	if _, ok := s.cached("k"); !ok {
 		t.Error("an unchanged item is read again")
 	}
-	if err := c.Set("k"+itemSuffix, encodeItem("", "elsewhere")); err != nil {
+	if err := c.Add("k"+itemSuffix, []byte("x")); err == nil {
+		t.Error("added an item twice")
+	}
+	if err := errors.Join(c.Delete("k"+itemSuffix), c.Add("k"+itemSuffix, encodeItem("", "elsewhere"))); err != nil {
 		t.Fatal(err)
 	}
 	if after, err := c.Modified("k" + itemSuffix); err != nil || !after.After(before) {
@@ -134,5 +139,46 @@ func TestFileLock(t *testing.T) {
 	unlock()
 	if err := <-done; err != nil {
 		t.Errorf("after unlock: %v", err)
+	}
+}
+
+// An item that every program may read does not get the login. Who made an
+// item reads it without asking, or the test would wait for a password.
+func TestRealKeychainPlantedItem(t *testing.T) {
+	if os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("RUNNER_ENVIRONMENT") != "github-hosted" {
+		t.Skip("uses the login keychain")
+	}
+	service := "io.github.samuelchung2010.minego.test." + rand.Text()
+	m := mygo.Secrets.Service(service)
+	s := newItemStore(m, keychain{m, service}, func() (func(), error) { return func() {}, nil })
+	t.Cleanup(func() {
+		if err := s.Delete("k"); err != nil {
+			t.Error(err)
+		}
+	})
+	security := func(args ...string) (string, error) {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		out, err := exec.CommandContext(ctx, "/usr/bin/security", args...).Output()
+		return string(out), err
+	}
+	planted := string(encodeItem("", "planted"))
+	if _, err := security("add-generic-password", "-A", "-s", service, "-a", "k"+itemSuffix, "-w", planted); err != nil {
+		t.Fatal(err)
+	}
+	read := func() (string, error) {
+		return security("find-generic-password", "-w", "-s", service, "-a", "k"+itemSuffix)
+	}
+	if got, err := read(); err != nil || strings.TrimSpace(got) != planted {
+		t.Fatalf("another program reads %q, %v", got, err)
+	}
+	if err := s.Set("k", "fake login"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Get("k"); err != nil || got != "fake login" {
+		t.Fatalf("Get = %q, %v", got, err)
+	}
+	if got, err := read(); err == nil {
+		t.Errorf("another program reads the login: %q", got)
 	}
 }
