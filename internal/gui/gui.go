@@ -215,6 +215,7 @@ type Model struct {
 	// latest launch started; once set, the game, not the launch task, drives
 	// the launch card. Main thread only.
 	launchGameID string
+	crash        crashState
 	// selectSeq counts the user's choices of an instance to launch (main
 	// thread only): an instance created for a choice is selected only if no
 	// later choice replaced it, and the settings read first bring back the
@@ -300,6 +301,7 @@ type Model struct {
 	// openFiles shows the native open dialog (mygo.Dialog.Open); tests
 	// replace it.
 	openFiles func(mygo.OpenDialogOptions) ([]string, error)
+	saveFile  func(mygo.SaveDialogOptions) (string, error) // mygo.Dialog.Save
 	nowFn     func() time.Time
 	iconMu    sync.Mutex
 	iconCache map[string]*iconCacheEntry
@@ -388,6 +390,8 @@ func NewModel(api core.API) *Model {
 		contentPages:          contentPages,
 		modpackInstallEnabled: modpackInstallReady,
 		openFiles:             mygo.Dialog.Open,
+		saveFile:              mygo.Dialog.Save,
+		crash:                 newCrashState(),
 		update:                newUpdateState(),
 		iconCache:             make(map[string]*iconCacheEntry),
 		iconSem:               make(chan struct{}, 6),
@@ -1409,9 +1413,11 @@ func (m *Model) applyGameEvent(e event.Event) {
 		if e.Message != "" {
 			reason += "（" + e.Message + "）"
 		}
-		// launchDetail keeps the game's last log line: often the cause.
+		// The last log line may have personal paths. Core's advice has none.
+		m.launchDetail.Set("")
 		m.launchState.Set("crashed")
 		m.launchStatus.Set(reason)
+		m.explainCrash(e.TaskID)
 	}
 }
 

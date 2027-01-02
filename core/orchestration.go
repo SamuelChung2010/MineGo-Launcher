@@ -12,8 +12,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/SamuelChung2010/MineGo/core/account"
+	"github.com/SamuelChung2010/MineGo/core/content"
 	"github.com/SamuelChung2010/MineGo/core/event"
 	"github.com/SamuelChung2010/MineGo/core/install"
 	"github.com/SamuelChung2010/MineGo/core/instance"
@@ -134,11 +136,21 @@ func (s *service) Launch(id string) task.ID {
 		} else if wrote {
 			h.Log(event.Info, "options", "已把游戏语言默认设为简体中文")
 		}
+		// Only for a crash report, which can do without.
+		gameVersion, loader, _ := content.Game(cfg.GameRoot, in.VersionID)
+		defer s.sessions.start(dir)()
 		// Start publishes game.started before returning. The runner owns the
 		// process, drains both pipes and publishes game.exited after this task ends.
-		if _, _, err := s.runner.Start(ctx, cmd, in.Name); err != nil {
+		before := recentFiles(cfg.GameRoot, dir, time.Now())
+		proc, session, err := s.runner.Start(ctx, cmd, in.Name)
+		if err != nil {
 			return fmt.Errorf("core: start instance %q: %w", id, err)
 		}
+		s.sessions.describe(session, gameFacts{
+			pid: proc.PID(), root: cfg.GameRoot, dir: dir, version: in.VersionID,
+			gameVersion: gameVersion, loader: string(loader), before: before,
+			java: game.runtime, memoryMB: memory, token: player.AccessToken,
+		})
 		return nil
 	})
 }

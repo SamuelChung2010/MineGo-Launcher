@@ -196,6 +196,7 @@ func (m *Model) launchRecord() {
 		ui.Show(func() bool { return m.launchDetail.Get() != "" }, func() {
 			ui.Text(m.launchDetail).Style(captionStyle)
 		})
+		ui.Show(func() bool { return m.crash.session.Get() != "" }, m.crashHelp)
 	})
 }
 
@@ -228,6 +229,7 @@ func (m *Model) startLaunch() {
 	m.launchPending = true
 	m.launchHolds++
 	m.launchGameID = ""
+	m.crash.clear()
 	m.launchNotice.Set("")
 	m.launchDetail.Set("")
 	m.lastLaunchTaskID.Set("")

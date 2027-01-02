@@ -27,6 +27,7 @@ import (
 
 	"github.com/SamuelChung2010/MineGo/core/account"
 	"github.com/SamuelChung2010/MineGo/core/content"
+	"github.com/SamuelChung2010/MineGo/core/crash"
 	"github.com/SamuelChung2010/MineGo/core/event"
 	"github.com/SamuelChung2010/MineGo/core/instance"
 	"github.com/SamuelChung2010/MineGo/core/java"
@@ -91,6 +92,14 @@ type API interface {
 
 	// Launch starts an instance: ensure Java, verify files, start the game.
 	Launch(instanceID string) task.ID
+	// CrashReport explains how a game session ended. sessionID is the TaskID
+	// of its game.* events. Core remembers only the latest sessions.
+	CrashReport(ctx context.Context, sessionID string) (crash.Report, error)
+	// ExportCrashReport writes the session's log, the crash reports it
+	// produced and basic facts about the system to a zip at path, without
+	// credentials or personal paths. It replaces a file at path, so let the
+	// user choose it in a save dialog. Nothing is uploaded.
+	ExportCrashReport(ctx context.Context, sessionID, path string) error
 
 	Instances(ctx context.Context) ([]instance.Instance, error)
 	SaveInstance(ctx context.Context, in instance.Instance) error
