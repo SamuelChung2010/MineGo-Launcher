@@ -38,16 +38,8 @@ func defaultChinese(gameRoot, gameDir string, v *meta.ClientJSON) (bool, error) 
 	}
 	defer dir.Close()
 	for _, name := range []string{optionsFile, "config/yosbr/" + optionsFile, "config/defaultoptions/" + optionsFile} {
-		info, err := dir.Lstat(name)
-		if errors.Is(err, fs.ErrNotExist) {
+		if _, err := dir.Lstat(name); errors.Is(err, fs.ErrNotExist) {
 			continue
-		}
-		if err != nil {
-			return false, err
-		}
-		// A linked options.txt is shared with something else on purpose.
-		if !info.Mode().IsRegular() {
-			return false, fmt.Errorf("%s is not a regular file", name)
 		}
 		return addLanguage(dir, name, gameRoot, v)
 	}
@@ -81,7 +73,7 @@ func createOptions(dir *os.Root, text string) error {
 // part in locking, so one that first sets a language between the last read and
 // the write gets ours instead and keeps the rest.
 func addLanguage(dir *os.Root, name, gameRoot string, v *meta.ClientJSON) (bool, error) {
-	f, err := dir.Open(name)
+	f, err := openOptions(dir, name, os.O_RDONLY)
 	if err != nil {
 		return false, err
 	}
@@ -98,7 +90,7 @@ func addLanguage(dir *os.Root, name, gameRoot string, v *meta.ClientJSON) (bool,
 		return false, err
 	}
 	// Looking up the code takes a moment. Read again just before writing.
-	f, err = dir.OpenFile(name, os.O_RDWR|os.O_APPEND, 0)
+	f, err = openOptions(dir, name, os.O_RDWR|os.O_APPEND)
 	if err != nil {
 		return false, err
 	}
@@ -133,7 +125,7 @@ func undoAppend(dir *os.Root, name string, f *os.File, was []byte, added string)
 	if added == "" {
 		return nil
 	}
-	g, err := dir.OpenFile(name, os.O_RDWR, 0) // Windows cannot truncate in append mode
+	g, err := openOptions(dir, name, os.O_RDWR) // Windows cannot truncate in append mode
 	if err != nil {
 		return err
 	}
@@ -150,14 +142,39 @@ func undoAppend(dir *os.Root, name string, f *os.File, was []byte, added string)
 	if err != nil {
 		return err
 	}
+	changed := fmt.Errorf("%s changed, half a line may be left in it", name)
+	if !os.SameFile(before, now) || links != 1 {
+		return changed
+	}
 	data, err := readLimited(g, 2*maxOptionsBytes)
 	if err != nil {
 		return err
 	}
-	if !os.SameFile(before, now) || links != 1 || string(data) != string(was)+added {
-		return fmt.Errorf("%s changed, half a line may be left in it", name)
+	if string(data) != string(was)+added {
+		return changed
 	}
 	return g.Truncate(int64(len(was)))
+}
+
+// openOptions opens name itself, never what a link at name leads to: os.Root
+// follows links that stay inside the directory.
+func openOptions(dir *os.Root, name string, flag int) (*os.File, error) {
+	info, err := dir.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", name)
+	}
+	f, err := dir.OpenFile(name, flag, 0)
+	if err != nil {
+		return nil, err
+	}
+	now, err := f.Stat()
+	if err != nil || !os.SameFile(info, now) {
+		return nil, errors.Join(err, fmt.Errorf("%s was replaced", name), f.Close())
+	}
+	return f, nil
 }
 
 // openGameDir opens gameDir, which is gameRoot or below it, without following

@@ -220,6 +220,17 @@ func TestDefaultChineseLeavesUnsafeTargets(t *testing.T) {
 			t.Errorf("left %q, %v", left, err)
 		}
 	})
+	t.Run("a link inside the game directory", func(t *testing.T) {
+		root, _, v := setup(t)
+		putGameFile(t, root, "other.txt", "fov:0\n")
+		if err := os.Symlink("other.txt", filepath.Join(root, "options.txt")); err != nil {
+			t.Skip(err)
+		}
+		if wrote, err := defaultChinese(root, root, v); wrote || err == nil {
+			t.Errorf("wrote through a link: %v, %v", wrote, err)
+		}
+		checkGameFile(t, root, "other.txt", "fov:0\n")
+	})
 	t.Run("half a write", func(t *testing.T) {
 		const was, half = "fov:1\n", "lang:z"
 		for _, tc := range []struct {
@@ -236,6 +247,14 @@ func TestDefaultChineseLeavesUnsafeTargets(t *testing.T) {
 				}
 				if err := os.WriteFile(name, []byte(was+half), 0o644); err != nil {
 					t.Fatal(err)
+				}
+			}},
+			{name: "replaced by a link", now: was + half, replace: func(t *testing.T, name, _ string) {
+				if err := os.Rename(name, name+".old"); err != nil {
+					t.Skip(err)
+				}
+				if err := os.Symlink(filepath.Base(name)+".old", name); err != nil {
+					t.Skip(err)
 				}
 			}},
 			{name: "linked", now: was + half, replace: func(t *testing.T, name, outside string) {
