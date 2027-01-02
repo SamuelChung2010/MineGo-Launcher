@@ -221,23 +221,56 @@ func TestDefaultChineseLeavesUnsafeTargets(t *testing.T) {
 		}
 	})
 	t.Run("half a write", func(t *testing.T) {
-		root, _, _ := setup(t)
-		dir, err := os.OpenRoot(root)
-		if err != nil {
-			t.Fatal(err)
+		const was, half = "fov:1\n", "lang:z"
+		for _, tc := range []struct {
+			name, now string
+			replace   func(t *testing.T, name, outside string)
+			undone    bool
+		}{
+			{name: "left alone", now: was + half, undone: true},
+			{name: "saved longer", now: "fov:1\nlang:en_us\n"},
+			{name: "saved at the same length", now: "lang:en_us\r\n"},
+			{name: "replaced", now: was + half, replace: func(t *testing.T, name, _ string) {
+				if err := os.Rename(name, name+".old"); err != nil {
+					t.Skip(err) // Windows, where the open file cannot be replaced
+				}
+				if err := os.WriteFile(name, []byte(was+half), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}},
+			{name: "linked", now: was + half, replace: func(t *testing.T, name, outside string) {
+				if err := os.Link(name, filepath.Join(outside, "linked.txt")); err != nil {
+					t.Skip(err)
+				}
+			}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				root, outside, _ := setup(t)
+				dir, err := os.OpenRoot(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer dir.Close()
+				putGameFile(t, root, "options.txt", tc.now)
+				f, err := dir.OpenFile("options.txt", os.O_RDWR|os.O_APPEND, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer f.Close()
+				if tc.replace != nil {
+					tc.replace(t, filepath.Join(root, "options.txt"), outside)
+				}
+				err = undoAppend(dir, "options.txt", f, []byte(was), half)
+				want := tc.now
+				if tc.undone {
+					want = was
+				}
+				if (err == nil) != tc.undone {
+					t.Errorf("error = %v", err)
+				}
+				checkGameFile(t, root, "options.txt", want)
+			})
 		}
-		defer dir.Close()
-		putGameFile(t, root, "options.txt", "fov:1\nlang:z")
-		if err := undoAppend(dir, "options.txt", 6, 6); err != nil {
-			t.Fatal(err)
-		}
-		checkGameFile(t, root, "options.txt", "fov:1\n")
-		// The game saved in between.
-		putGameFile(t, root, "options.txt", "fov:1\nlang:en_us\n")
-		if err := undoAppend(dir, "options.txt", 6, 6); err != nil {
-			t.Fatal(err)
-		}
-		checkGameFile(t, root, "options.txt", "fov:1\nlang:en_us\n")
 	})
 	t.Run("directory", func(t *testing.T) {
 		root, outside, v := setup(t)

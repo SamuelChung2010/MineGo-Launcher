@@ -78,8 +78,8 @@ func createOptions(dir *os.Root, text string) error {
 // addLanguage appends the setting to an existing file in a single write.
 // Replacing the file instead could undo what a running game saves at that
 // moment, and would lose the file's owner and access rights. A game takes no
-// part in locking: one that first sets a language between the last read and
-// the write, microseconds apart, gets ours instead and keeps the rest.
+// part in locking, so one that first sets a language between the last read and
+// the write gets ours instead and keeps the rest.
 func addLanguage(dir *os.Root, name, gameRoot string, v *meta.ClientJSON) (bool, error) {
 	f, err := dir.Open(name)
 	if err != nil {
@@ -119,28 +119,45 @@ func appendLanguage(dir *os.Root, name string, f *os.File, code string) (bool, e
 	if hasLanguage(data) {
 		return false, nil
 	}
-	if n, err := f.WriteString(languageLine(data, code)); err != nil {
-		return false, errors.Join(err, undoAppend(dir, name, int64(len(data)), n))
+	line := languageLine(data, code)
+	if n, err := f.WriteString(line); err != nil {
+		return false, errors.Join(err, undoAppend(dir, name, f, data, line[:n]))
 	}
 	return true, nil
 }
 
-// undoAppend removes the n bytes that a failed write, on a full disk, left
-// after size. Half a setting would look like the player's choice. A file that
-// changed since is left alone.
-func undoAppend(dir *os.Root, name string, size int64, n int) error {
-	if n <= 0 {
+// undoAppend removes what a failed write, on a full disk, left of a line: half
+// a setting would look like the player's choice. Only f's own file holding
+// exactly was and added is cut back, never what someone saved since.
+func undoAppend(dir *os.Root, name string, f *os.File, was []byte, added string) (err error) {
+	if added == "" {
 		return nil
 	}
-	f, err := dir.OpenFile(name, os.O_RDWR, 0) // Windows cannot truncate in append mode
+	g, err := dir.OpenFile(name, os.O_RDWR, 0) // Windows cannot truncate in append mode
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	if info, err := f.Stat(); err != nil || info.Size() != size+int64(n) {
+	defer func() { err = errors.Join(err, g.Close()) }()
+	before, err := f.Stat()
+	if err != nil {
 		return err
 	}
-	return f.Truncate(size)
+	now, err := g.Stat()
+	if err != nil {
+		return err
+	}
+	links, err := linkCount(g)
+	if err != nil {
+		return err
+	}
+	data, err := readLimited(g, 2*maxOptionsBytes)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(before, now) || links != 1 || string(data) != string(was)+added {
+		return fmt.Errorf("%s changed, half a line may be left in it", name)
+	}
+	return g.Truncate(int64(len(was)))
 }
 
 // openGameDir opens gameDir, which is gameRoot or below it, without following
