@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -18,8 +17,6 @@ const (
 	// earlier fail on anything else at the index's own name, even to sign in
 	// again, but do not look here.
 	itemSuffix = "/v2"
-	// pendingSuffix names the record of an unfinished takeover.
-	pendingSuffix = "/v2/pending"
 	// cacheFor is how long a value is kept to save a second prompt: one
 	// launch checks the account before and after preparing the game.
 	cacheFor = 5 * time.Minute
@@ -40,15 +37,12 @@ type itemBackend interface {
 }
 
 // itemStore keeps every secret in one item, where the system may ask for the
-// user's password for each item it reads (macOS). It takes over what
-// secretStore, the old format, left.
+// user's password for each item it reads (macOS). It reads what secretStore,
+// the old format, left, and replaces it when the secret is next stored, which
+// for a login is its next refresh.
 //
-// Both can exist: after an interrupted takeover, or after the user went back
-// to an old version and signed in there. While the old format has an index, it
-// counts. A takeover writes the value to a pending item, removes the index,
-// writes the record, and then removes the chunks and the pending item. An old
-// version removes the chunks before the index, so a pending item alone counts
-// only if they are there: otherwise the old version removed the secret.
+// Both can exist: after an interrupted Set, or after the user went back to an
+// old version and signed in there. While the old format has an index, it counts.
 type itemStore struct {
 	old   secretStore
 	items itemBackend
@@ -60,14 +54,14 @@ type itemStore struct {
 
 type cachedItem struct {
 	value    string
+	name     string // the item that changes with the value
 	modified time.Time
 	read     time.Time
 	expiry   *time.Timer
 }
 
-// newItemStore's lock keeps other processes out until unlock: one that took
-// over an old login it had read before could bring back an account that
-// another has just removed.
+// newItemStore's lock keeps other processes out until unlock: between its
+// steps a change looks like a missing secret, and two at once could mix.
 func newItemStore(old backend, items itemBackend, lock func() (unlock func(), err error)) *itemStore {
 	return &itemStore{old: secretStore{old}, items: items, lock: lock, cache: make(map[string]*cachedItem)}
 }
@@ -84,132 +78,64 @@ func (s *itemStore) Get(key string) (string, error) {
 		return value, nil
 	}
 	start := time.Now()
-	modified, modErr := s.items.Modified(key + itemSuffix)
 	g, err := s.old.current(key) // no prompt when there is none
 	if err != nil {
 		return "", err
 	}
-	if g.count > 0 {
-		value, err := s.old.read(g)
-		if err != nil {
-			return "", err
-		}
-		_ = s.takeOver(key, g, value) // tried again next time
-		return value, nil
+	name := key // of the item that changes with the value
+	if g.count == 0 {
+		name += itemSuffix
 	}
-	value, final, err := s.record(key)
+	modified, modErr := s.items.Modified(name)
+	var value string
+	if g.count > 0 {
+		value, err = s.old.read(g)
+	} else {
+		value, err = s.item(name)
+	}
 	if err != nil {
 		return "", err
 	}
-	if !final {
-		_ = s.write(key, value, "")
-		return value, nil
-	}
 	// Changed in the same second as it was read, it would look unchanged.
-	if s.finish(key) == nil && modErr == nil && start.Sub(modified) >= timeSlack {
-		s.remember(key, value, modified, start)
+	if modErr == nil && start.Sub(modified) >= timeSlack {
+		s.remember(key, &cachedItem{value: value, name: name, modified: modified, read: start})
 	}
 	return value, nil
 }
 
-// record reads what counts when the old format has no index: the record, or
-// else the pending item of a takeover that got as far as removing the index.
-func (s *itemStore) record(key string) (value string, final bool, err error) {
-	_, value, err = s.item(key + itemSuffix)
-	if !errors.Is(err, account.ErrNotFound) {
-		return value, true, err
-	}
-	old, value, err := s.item(key + pendingSuffix)
-	if err != nil {
-		return "", false, err
-	}
-	switch _, err := s.items.Modified(chunks(key, old).prefix + "0"); {
-	case errors.Is(err, mygo.ErrSecretNotFound):
-		return "", false, account.ErrNotFound
-	case err != nil:
-		return "", false, err
-	}
-	return value, false, nil
-}
-
-func (s *itemStore) item(name string) (old, value string, err error) {
+func (s *itemStore) item(name string) (string, error) {
 	raw, err := s.items.Get(name)
 	if errors.Is(err, mygo.ErrSecretNotFound) {
-		return "", "", account.ErrNotFound
+		return "", account.ErrNotFound
 	}
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
 	defer clear(raw)
-	old, value, ok := decodeItem(raw)
+	value, ok := decodeItem(raw)
 	if !ok {
-		return "", "", account.ErrCredentials
+		return "", account.ErrCredentials
 	}
-	return old, value, nil
+	return value, nil
 }
 
-// takeOver stores value in place of generation g. Until it succeeds g counts.
-func (s *itemStore) takeOver(key string, g generation, value string) error {
-	old := strings.TrimPrefix(g.prefix, key+"/") + strconv.Itoa(g.count)
-	if err := s.add(key+pendingSuffix, old, value); err != nil {
-		return err
-	}
-	if gotOld, got, err := s.item(key + pendingSuffix); err != nil {
-		return err
-	} else if gotOld != old || got != value {
-		return account.ErrCredentials
-	}
-	// An earlier record would count over the pending item.
-	if err := s.items.Delete(key + itemSuffix); err != nil {
-		return err
-	}
-	if err := s.old.backend.Delete(key); err != nil {
-		return err
-	}
-	// The pending item counts now. Get does the rest if this fails.
-	_ = s.write(key, value, "")
-	return nil
-}
-
-// write stores the record when the old format has no index. If that fails it
-// puts last back, if given.
-func (s *itemStore) write(key, value, last string) error {
-	if err := s.add(key+itemSuffix, "", value); err != nil {
-		if last != "" {
-			_ = s.add(key+itemSuffix, "", last)
-		}
-		return err
-	}
-	_ = s.finish(key) // tried again by Get
-	return nil
-}
-
-// add makes the item anew. It never changes one in place: an item that another
+// add makes the item anew and reads it back. It never changes one in place: an item that another
 // program made first could let others read it, and would go on doing so.
-func (s *itemStore) add(name, old, value string) error {
+func (s *itemStore) add(name, value string) error {
 	if err := s.items.Delete(name); err != nil {
 		return err
 	}
-	raw := encodeItem(old, value)
+	raw := encodeItem(value)
 	defer clear(raw)
-	return s.items.Add(name, raw)
-}
-
-// finish removes what a takeover left. The pending item goes last: it tells
-// which chunks there are.
-func (s *itemStore) finish(key string) error {
-	if _, err := s.items.Modified(key + pendingSuffix); errors.Is(err, mygo.ErrSecretNotFound) {
-		return nil
-	}
-	old, _, err := s.item(key + pendingSuffix)
-	if err == nil {
-		if err := s.old.clear(chunks(key, old)); err != nil {
-			return err
-		}
-	} else if !errors.Is(err, account.ErrNotFound) && !errors.Is(err, account.ErrCredentials) {
+	if err := s.items.Add(name, raw); err != nil {
 		return err
 	}
-	return s.items.Delete(key + pendingSuffix)
+	if got, err := s.item(name); err != nil {
+		return err
+	} else if got != value {
+		return account.ErrCredentials
+	}
+	return nil
 }
 
 func (s *itemStore) Set(key, value string) error {
@@ -223,31 +149,37 @@ func (s *itemStore) Set(key, value string) error {
 		return err
 	}
 	defer unlock()
-	if last, ok := s.cached(key); ok { // and there is no old format
-		s.forget(key)
-		return s.write(key, value, last)
-	}
+	last, known := s.cached(key)
+	s.forget(key)
 	g, err := s.old.current(key)
 	if err != nil {
 		return err
 	}
-	if g.count > 0 {
-		return s.takeOver(key, g, value)
+	name := key + itemSuffix
+	if g.count == 0 && !known {
+		last, err = s.item(name)
+		if err != nil && !errors.Is(err, account.ErrNotFound) && !errors.Is(err, account.ErrCredentials) {
+			return err
+		}
 	}
-	last, final, err := s.record(key)
-	if err != nil && !errors.Is(err, account.ErrNotFound) && !errors.Is(err, account.ErrCredentials) {
+	if err := s.add(name, value); err != nil {
+		if g.count == 0 && last != "" {
+			_ = s.add(name, last)
+		}
 		return err
 	}
-	if !final {
-		last = "" // it stays in the pending item
+	if g.count > 0 {
+		if err := s.old.backend.Delete(key); err != nil {
+			return err
+		}
+		_ = s.old.clear(g) // of no use without the index
 	}
-	return s.write(key, value, last)
+	return nil
 }
 
-// Delete removes the record first if it does not count. Were it interrupted in
-// the other order, an earlier login would come back. It reads no secret, unless
-// a takeover has not finished: that may ask for the password, and a refusal
-// must not keep a login that has to go.
+// Delete removes the record first: it does not count if there is an old format,
+// and would come back in its place. It reads no secret: that may ask for the
+// password, and a refusal must not keep a login that has to go.
 func (s *itemStore) Delete(key string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -257,13 +189,8 @@ func (s *itemStore) Delete(key string) error {
 		return err
 	}
 	defer unlock()
-	if err := s.finish(key); err != nil {
+	if err := s.items.Delete(key + itemSuffix); err != nil {
 		return err
-	}
-	for _, suffix := range []string{pendingSuffix, itemSuffix} {
-		if err := s.items.Delete(key + suffix); err != nil {
-			return err
-		}
 	}
 	return s.old.Delete(key)
 }
@@ -280,10 +207,10 @@ func (s *itemStore) cached(key string) (string, bool) {
 	now := time.Now()
 	wall := now.Round(0).Sub(c.read.Round(0))
 	fresh := now.Sub(c.read) < cacheFor && wall >= 0 && wall < cacheFor
-	modified, err := s.items.Modified(key + itemSuffix)
+	modified, err := s.items.Modified(c.name)
 	if fresh && err == nil && modified.Equal(c.modified) {
 		// An old version may have signed in again.
-		if _, err := s.items.Modified(key); errors.Is(err, mygo.ErrSecretNotFound) {
+		if _, err := s.items.Modified(key); c.name == key || errors.Is(err, mygo.ErrSecretNotFound) {
 			return c.value, true
 		}
 	}
@@ -291,9 +218,8 @@ func (s *itemStore) cached(key string) (string, bool) {
 	return "", false
 }
 
-func (s *itemStore) remember(key, value string, modified, read time.Time) {
+func (s *itemStore) remember(key string, c *cachedItem) {
 	s.forget(key)
-	c := &cachedItem{value: value, modified: modified, read: read}
 	c.expiry = time.AfterFunc(cacheFor, func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -311,28 +237,17 @@ func (s *itemStore) forget(key string) {
 	}
 }
 
-// chunks returns the generation that a pending item names.
-func chunks(key, old string) generation {
-	nonce, num, _ := strings.Cut(old, "/")
-	n, _ := strconv.Atoi(num)
-	return generation{key + "/" + nonce + "/", min(max(n, 0), 64)}
-}
-
-// An item is "2:<old generation>:<SHA-256 of the value>:<value>". Only a
-// pending one names a generation, as "<nonce>/<count>".
-func encodeItem(old, value string) []byte {
+// An item is "2:<SHA-256 of the value>:<value>".
+func encodeItem(value string) []byte {
 	sum := sha256.Sum256([]byte(value))
-	return []byte("2:" + old + ":" + hex.EncodeToString(sum[:]) + ":" + value)
+	return []byte("2:" + hex.EncodeToString(sum[:]) + ":" + value)
 }
 
-func decodeItem(raw []byte) (old, value string, ok bool) {
-	parts := strings.SplitN(string(raw), ":", 4)
-	if len(parts) != 4 || parts[0] != "2" {
-		return "", "", false
+func decodeItem(raw []byte) (value string, ok bool) {
+	parts := strings.SplitN(string(raw), ":", 3)
+	if len(parts) != 3 || parts[0] != "2" {
+		return "", false
 	}
-	sum := sha256.Sum256([]byte(parts[3]))
-	if parts[2] != hex.EncodeToString(sum[:]) {
-		return "", "", false
-	}
-	return parts[1], parts[3], true
+	sum := sha256.Sum256([]byte(parts[2]))
+	return parts[2], parts[1] == hex.EncodeToString(sum[:])
 }

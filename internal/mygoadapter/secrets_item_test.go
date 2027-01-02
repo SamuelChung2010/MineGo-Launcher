@@ -168,18 +168,15 @@ func TestItemStoreKeepsOneItem(t *testing.T) {
 // Another program may make an item under the name that it can read.
 func TestItemStoreNeverWritesIntoAnItem(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		for _, name := range []string{testKey + itemSuffix, testKey + pendingSuffix} {
-			neverWritesInto(t, name)
-		}
-	})
-}
-
-func neverWritesInto(t *testing.T, name string) {
-	t.Helper()
-	{
-		for _, planted := range []string{"garbage", string(encodeItem("", "looks right"))} {
-			for _, old := range []bool{false, true} {
+		const name = testKey + itemSuffix
+		for _, old := range []bool{false, true} {
+			for _, planted := range []string{"garbage", string(encodeItem("looks right"))} {
 				k := newFakeKeychain()
+				if old {
+					if err := k.openOld().Set(testKey, fakeSession("old")); err != nil {
+						t.Fatal(err)
+					}
+				}
 				k.items[name] = fakeItem{value: []byte(planted)}
 				deleted := false
 				k.fail = func(op, key string) error {
@@ -189,48 +186,43 @@ func neverWritesInto(t *testing.T, name string) {
 					}
 					return nil
 				}
-				if old { // the takeover
-					if err := k.openOld().Set(testKey, fakeSession("mine")); err != nil {
-						t.Fatal(err)
-					}
-				} else if err := k.open().Set(testKey, fakeSession("mine")); err != nil {
+				if err := k.open().Set(testKey, fakeSession("mine")); err != nil {
 					t.Fatal(err)
 				}
 				k.want(t, k.open(), testKey, fakeSession("mine"))
-				if !deleted {
-					t.Error("kept the item of another program")
+			}
+
+			// It can also come between the removal and the new item.
+			k := newFakeKeychain()
+			if old {
+				if err := k.openOld().Set(testKey, fakeSession("old")); err != nil {
+					t.Fatal(err)
 				}
 			}
-		}
-
-		// It can also come between the removal and the new item.
-		for _, old := range []bool{false, true} {
-			k := newFakeKeychain()
-			k.fail = func(op, key string) error {
-				if op == "add" && key == name {
+			k.fail = func(op, _ string) error {
+				if op == "add" {
 					k.items[name] = fakeItem{value: []byte("planted")}
 				}
 				return nil
 			}
-			if old {
-				if err := k.openOld().Set(testKey, fakeSession("mine")); err != nil {
-					t.Fatal(err)
-				}
-				k.want(t, k.open(), testKey, fakeSession("mine"))
-			} else if err := k.open().Set(testKey, fakeSession("mine")); (err == nil) != (name == testKey+pendingSuffix) {
-				t.Errorf("Set: %v", err)
+			if err := k.open().Set(testKey, fakeSession("mine")); err == nil {
+				t.Error("no error")
 			}
-			if it, ok := k.items[name]; ok && string(it.value) != "planted" {
+			if string(k.items[name].value) != "planted" {
 				t.Error("wrote into the item of another program")
 			}
+			if old {
+				k.want(t, k.open(), testKey, fakeSession("old"))
+			}
 		}
-	}
+	})
 }
 
 // A new login that cannot be stored leaves the last one.
 func TestItemStoreRestores(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		for _, remembered := range []bool{false, true} {
+		for i := range 4 {
+			remembered, refuse := i%2 == 0, []string{"add", "get"}[i/2] // not made, or not readable
 			k := newFakeKeychain()
 			if err := k.open().Set(testKey, fakeSession("last")); err != nil {
 				t.Fatal(err)
@@ -240,10 +232,10 @@ func TestItemStoreRestores(t *testing.T) {
 			if remembered {
 				k.want(t, s, testKey, fakeSession("last"))
 			}
-			k.reads = 0
-			failed := false
+			added, failed := false, false
 			k.fail = func(op, _ string) error {
-				if op == "add" && !failed {
+				added = added || op == "add"
+				if added && op == refuse && !failed {
 					failed = true
 					return errors.New("refused")
 				}
@@ -251,9 +243,6 @@ func TestItemStoreRestores(t *testing.T) {
 			}
 			if err := s.Set(testKey, fakeSession("next")); err == nil {
 				t.Error("no error")
-			}
-			if remembered && k.reads != 0 {
-				t.Errorf("read %d items just read", k.reads)
 			}
 			k.want(t, s, testKey, fakeSession("last"))
 			if err := s.Set(testKey, fakeSession("next")); err != nil {
@@ -264,71 +253,73 @@ func TestItemStoreRestores(t *testing.T) {
 	})
 }
 
-func TestItemStoreTakesTheOldFormatOver(t *testing.T) {
+func TestItemStoreReplacesTheOldFormat(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		old := newFakeKeychain()
-		if err := old.openOld().Set(testKey, fakeSession("old")); err != nil {
-			t.Fatal(err)
+		start := func() *fakeKeychain {
+			t.Helper()
+			k := newFakeKeychain()
+			if err := k.openOld().Set(testKey, fakeSession("old")); err != nil {
+				t.Fatal(err)
+			}
+			return k
 		}
-		k := &fakeKeychain{process: make(chan struct{}, 1), items: maps.Clone(old.items)}
-		k.want(t, k.open(), testKey, fakeSession("old"))
-		if len(k.items) != 1 {
-			t.Errorf("%d items after the takeover", len(k.items))
+		// Reading changes nothing, and the second check reads nothing.
+		k := start()
+		before := maps.Clone(k.items)
+		time.Sleep(time.Minute)
+		s := k.open()
+		k.want(t, s, testKey, fakeSession("old"))
+		k.reads = 0
+		k.want(t, s, testKey, fakeSession("old"))
+		if k.reads != 0 || len(k.items) != len(before) {
+			t.Errorf("%d read again, %d items; want %d", k.reads, len(k.items), len(before))
 		}
-		k.want(t, k.open(), testKey, fakeSession("old"))
+		k.want(t, k.openOld(), testKey, fakeSession("old"))
 
-		// Stop at every single step, as a failure and as a crash.
+		// Storing stops at every single step, as a failure and as a crash.
 		for step := 1; ; step++ {
-			k := &fakeKeychain{process: make(chan struct{}, 1), items: maps.Clone(old.items)}
-			n, stopped := 0, false
-			k.fail = func(op, _ string) error {
-				if op != "get" {
-					n++
-				}
-				if n >= step {
-					stopped = stopped || op != "get"
-					if op != "get" {
+			k := start()
+			n := 0
+			k.fail = func(op, key string) error {
+				if op == "delete" || op == "add" || op == "get" && strings.HasSuffix(key, itemSuffix) {
+					if n++; n >= step {
 						return errors.New("refused")
 					}
 				}
 				return nil
 			}
-			k.want(t, k.open(), testKey, fakeSession("old"))
-			if !stopped {
+			err := k.open().Set(testKey, fakeSession("new"))
+			done := n < step
+			k.fail = nil
+			want := fakeSession("new")
+			if err != nil {
+				want = fakeSession("old")
+			}
+			k.want(t, k.open(), testKey, want)
+			if done {
+				if err != nil || len(k.items) != 1 {
+					t.Errorf("Set: %v, %d items left", err, len(k.items))
+				}
 				break
 			}
-			// Still refused, then allowed.
-			k.want(t, k.open(), testKey, fakeSession("old"))
-			k.fail = nil
-			k.want(t, k.open(), testKey, fakeSession("old"))
-			if len(k.items) != 1 {
-				t.Errorf("step %d: %d items left", step, len(k.items))
+			// Back in the old version the old login can be removed. Nothing
+			// but a login that was never used may be left.
+			if err != nil {
+				k.want(t, k.openOld(), testKey, fakeSession("old"))
+				if err := k.openOld().Delete(testKey); err != nil {
+					t.Fatal(err)
+				}
+				if got, err := k.open().Get(testKey); err == nil && got != fakeSession("new") {
+					t.Errorf("step %d: a removed login is back: %.20s", step, got)
+				}
 			}
-		}
-
-		// The new record cannot be read back.
-		k = &fakeKeychain{process: make(chan struct{}, 1), items: maps.Clone(old.items)}
-		k.fail = func(op, key string) error {
-			if op == "get" && strings.Contains(key, itemSuffix) {
-				return errors.New("refused")
-			}
-			return nil
-		}
-		k.want(t, k.open(), testKey, fakeSession("old"))
-		if _, ok := k.items[testKey]; !ok {
-			t.Error("removed the old login without reading the copy")
-		}
-		k.fail = nil
-		k.want(t, k.open(), testKey, fakeSession("old"))
-		if len(k.items) != 1 {
-			t.Errorf("%d items left", len(k.items))
 		}
 
 		// What was stored is not what was written.
-		k = &fakeKeychain{process: make(chan struct{}, 1), items: maps.Clone(old.items), garble: func(b []byte) []byte { return b[:len(b)-1] }}
-		k.want(t, k.open(), testKey, fakeSession("old"))
-		if _, ok := k.items[testKey]; !ok {
-			t.Error("removed the old login without a good copy")
+		k = start()
+		k.garble = func(b []byte) []byte { return b[:len(b)-1] }
+		if err := k.open().Set(testKey, fakeSession("new")); err == nil {
+			t.Error("no error")
 		}
 		k.want(t, k.open(), testKey, fakeSession("old"))
 	})
@@ -337,11 +328,9 @@ func TestItemStoreTakesTheOldFormatOver(t *testing.T) {
 func TestItemStoreAfterADowngrade(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		k := newFakeKeychain()
-		if err := k.openOld().Set(testKey, fakeSession("first")); err != nil {
+		if err := k.open().Set(testKey, fakeSession("first")); err != nil {
 			t.Fatal(err)
 		}
-		k.want(t, k.open(), testKey, fakeSession("first"))
-
 		// The old version finds nothing, and can sign in and out.
 		if _, err := k.openOld().Get(testKey); !errors.Is(err, account.ErrNotFound) {
 			t.Fatalf("the old version sees %v", err)
@@ -351,28 +340,12 @@ func TestItemStoreAfterADowngrade(t *testing.T) {
 		}
 		k.want(t, k.openOld(), testKey, fakeSession("second"))
 
-		// Back in the new version the later login counts, also while the
-		// old one cannot be removed.
-		k.fail = func(op, key string) error {
-			if op == "delete" && !strings.Contains(key, itemSuffix) {
-				return errors.New("refused")
-			}
-			return nil
-		}
-		for range 3 {
-			k.want(t, k.open(), testKey, fakeSession("second"))
-		}
-		// A refreshed login that cannot replace it is not stored.
-		if err := k.open().Set(testKey, fakeSession("third")); err == nil {
-			t.Error("no error")
-		}
+		// Back in the new version the later login counts, and then its refresh.
 		k.want(t, k.open(), testKey, fakeSession("second"))
-
-		// Neither may survive a removal.
-		if err := k.open().Delete(testKey); err == nil {
-			t.Error("a failed removal went unnoticed")
+		if err := k.open().Set(testKey, fakeSession("third")); err != nil {
+			t.Fatal(err)
 		}
-		k.fail = nil
+		k.want(t, k.open(), testKey, fakeSession("third"))
 		if err := k.open().Delete(testKey); err != nil || len(k.items) != 0 {
 			t.Errorf("Delete: %v, %d items left", err, len(k.items))
 		}
@@ -382,21 +355,9 @@ func TestItemStoreAfterADowngrade(t *testing.T) {
 // A removal that stops anywhere reports it, and never leaves an older login
 // in place of the current one.
 func TestItemStoreInterruptedRemoval(t *testing.T) {
-	t.Run("old format counts", func(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
 		interruptRemoval(t, "current", func(k *fakeKeychain) error {
 			return errors.Join(k.open().Set(testKey, fakeSession("older")), k.openOld().Set(testKey, fakeSession("current")))
-		})
-	})
-	t.Run("record counts", func(t *testing.T) {
-		interruptRemoval(t, "current", func(k *fakeKeychain) error {
-			err := k.openOld().Set(testKey, fakeSession("older"))
-			k.fail = func(op, key string) error {
-				if op == "delete" && !strings.Contains(key, itemSuffix) && key != testKey {
-					return errors.New("refused")
-				}
-				return nil
-			}
-			return errors.Join(err, k.open().Set(testKey, fakeSession("current")))
 		})
 	})
 }
@@ -438,34 +399,39 @@ func interruptRemoval(t *testing.T, current string, prepare func(*fakeKeychain) 
 	}
 }
 
-// One process takes the old login over while another removes or changes it.
+// One process stores a login while another removes, changes or reads it.
 func TestItemStoreBetweenProcesses(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		for _, change := range []string{"remove", "refresh"} {
+		for _, change := range []string{"remove", "refresh", "read"} {
 			k := newFakeKeychain()
-			if err := k.openOld().Set(testKey, fakeSession("old")); err != nil {
+			if err := k.open().Set(testKey, fakeSession("old")); err != nil {
 				t.Fatal(err)
 			}
 			done := make(chan error, 1)
 			started := false
 			k.fail = func(op, _ string) error {
 				if op == "add" && !started {
-					// The first process has read the old login.
 					started = true
 					go func() {
-						if change == "remove" {
+						switch change {
+						case "remove":
 							done <- k.open().Delete(testKey)
-						} else {
+						case "refresh":
 							done <- k.open().Set(testKey, fakeSession("new"))
+						case "read":
+							_, err := k.open().Get(testKey)
+							done <- err
 						}
 					}()
 					time.Sleep(time.Second) // time enough, were there no lock
 				}
 				return nil
 			}
-			k.want(t, k.open(), testKey, fakeSession("old"))
-			if err := <-done; err != nil {
+			if err := k.open().Set(testKey, fakeSession("first")); err != nil {
 				t.Fatal(err)
+			}
+			if err := <-done; err != nil {
+				t.Errorf("%s: %v", change, err)
 			}
 			got, err := k.open().Get(testKey)
 			if change == "remove" && !errors.Is(err, account.ErrNotFound) {
@@ -577,22 +543,22 @@ func TestItemStoreWithManagers(t *testing.T) {
 		}
 		process := func() *account.Manager { return account.NewManager(files, k.open(), nil, "client", time.Now) }
 		ids := []string{"00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"}
-		signIn := func(uuid string) {
+		signIn := func(s account.SecretStore, uuid string) {
 			t.Helper()
 			a := account.Account{ID: "msa:" + uuid, UUID: uuid, Kind: account.Microsoft, Name: "Fake", Verified: true, ExpiresAt: time.Now().Add(24 * time.Hour)}
 			raw, err := json.Marshal(map[string]any{"Profile": a, "Refresh": fakeSession("r"), "Access": fakeSession("a")})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := k.openOld().Set("client/"+a.ID, string(raw)); err != nil {
+			if err := s.Set("client/"+a.ID, string(raw)); err != nil {
 				t.Fatal(err)
 			}
 			if err := files.Save(ctx, a); err != nil {
 				t.Fatal(err)
 			}
 		}
-		signIn(ids[0])
-		signIn(ids[1])
+		signIn(k.open(), ids[0])
+		signIn(k.openOld(), ids[1])
 		one, two := "msa:"+ids[0], "msa:"+ids[1]
 		if err := process().BindOffline(ctx, "Steve", one); err != nil {
 			t.Fatal(err)
@@ -783,97 +749,14 @@ func TestItemStoreAfterAnOldVersionRemoved(t *testing.T) {
 	})
 }
 
-// The first takeover stops anywhere, the user goes back to the old version
-// without signing in again, and that removes the secret.
-func TestItemStoreRemovedDuringATakeover(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		for step := 1; ; step++ {
-			k := newFakeKeychain()
-			if err := k.openOld().Set(testKey, fakeSession("old")); err != nil {
-				t.Fatal(err)
-			}
-			n := 0
-			k.fail = func(op, _ string) error {
-				if op == "delete" || op == "add" {
-					if n++; n >= step { // everything from here on, like a crash
-						return errors.New("refused")
-					}
-				}
-				return nil
-			}
-			k.want(t, k.open(), testKey, fakeSession("old"))
-			k.fail = nil
-			if n < step {
-				if len(k.items) != 1 {
-					t.Errorf("%d items left", len(k.items))
-				}
-				return
-			}
-			if _, err := k.openOld().Get(testKey); errors.Is(err, account.ErrNotFound) {
-				// Taken over: the old version has nothing to remove.
-				k.want(t, k.open(), testKey, fakeSession("old"))
-				if len(k.items) != 1 {
-					t.Errorf("step %d: %d items left", step, len(k.items))
-				}
-				continue
-			} else if err != nil {
-				t.Fatalf("step %d: the old version cannot read its login: %v", step, err)
-			}
-			if err := k.openOld().Delete(testKey); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := k.open().Get(testKey); !errors.Is(err, account.ErrNotFound) {
-				t.Errorf("step %d: a login removed by the old version is back: %v", step, err)
-			}
-			// The name of a removed binding is free again.
-			if err := k.open().Set(testKey, "again"); err != nil {
-				t.Errorf("step %d: %v", step, err)
-			}
-			k.want(t, k.open(), testKey, "again")
-		}
-	})
-}
-
-// A new login over the old format that cannot be read back is not stored, and
-// the last one stays, however long that lasts.
-func TestItemStoreUnreadableRecord(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		k := newFakeKeychain()
-		if err := k.openOld().Set(testKey, fakeSession("last")); err != nil {
-			t.Fatal(err)
-		}
-		k.fail = func(op, key string) error {
-			if op == "get" && strings.Contains(key, itemSuffix) {
-				return errors.New("refused")
-			}
-			return nil
-		}
-		if err := k.open().Set(testKey, fakeSession("next")); err == nil {
-			t.Error("no error")
-		}
-		for range 3 {
-			k.want(t, k.open(), testKey, fakeSession("last"))
-		}
-		k.fail = nil
-		k.want(t, k.open(), testKey, fakeSession("last"))
-		k.want(t, k.open(), testKey, fakeSession("last"))
-		if len(k.items) != 1 {
-			t.Errorf("%d items left", len(k.items))
-		}
-	})
-}
-
 func TestItemEncoding(t *testing.T) {
-	raw := encodeItem("nonce/3", "a:b:c")
-	if old, v, ok := decodeItem(raw); !ok || old != "nonce/3" || v != "a:b:c" {
-		t.Errorf("decoded %q %q %v", old, v, ok)
+	raw := encodeItem("a:b:c")
+	if v, ok := decodeItem(raw); !ok || v != "a:b:c" {
+		t.Errorf("decoded %q %v", v, ok)
 	}
-	for _, bad := range []string{"", "x", "2:a:b:c", string(raw[:len(raw)-1]), "3" + string(raw[1:])} {
-		if _, _, ok := decodeItem([]byte(bad)); ok {
+	for _, bad := range []string{"", "x", "2:a:b", string(raw[:len(raw)-1]), "3" + string(raw[1:])} {
+		if _, ok := decodeItem([]byte(bad)); ok {
 			t.Errorf("accepted %q", bad)
 		}
-	}
-	if g := chunks("key", "nonce/3"); g != (generation{"key/nonce/", 3}) {
-		t.Errorf("chunks = %+v", g)
 	}
 }
