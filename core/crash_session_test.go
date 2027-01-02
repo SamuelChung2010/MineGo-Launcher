@@ -132,7 +132,7 @@ func TestCollectReportsIsSafe(t *testing.T) {
 	g := &gameSession{started: now.Add(-time.Minute), ended: now.Add(time.Minute), facts: gameFacts{pid: 7, root: root, dir: root}}
 	putGameFile(t, outside, "crash-secret.txt", "outside")
 	uninstallLink(t, outside, filepath.Join(root, "crash-reports"))
-	if got := collectReports(g, true); len(got) != 0 {
+	if got := collectReports(g); len(got) != 0 {
 		t.Errorf("followed a link out of the game directory: %+v", got)
 	}
 	if err := os.Remove(filepath.Join(root, "crash-reports")); err != nil {
@@ -142,7 +142,7 @@ func TestCollectReportsIsSafe(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(filepath.Join(outside, "crash-secret.txt"), filepath.Join(root, "logs", "latest.log")); err == nil {
-		if got := collectReports(g, true); len(got) != 0 {
+		if got := collectReports(g); len(got) != 0 {
 			t.Errorf("read a linked log: %+v", got)
 		}
 		if err := os.Remove(filepath.Join(root, "logs", "latest.log")); err != nil {
@@ -152,7 +152,7 @@ func TestCollectReportsIsSafe(t *testing.T) {
 
 	// Another name of a file elsewhere.
 	if err := os.Link(filepath.Join(outside, "crash-secret.txt"), filepath.Join(root, "logs", "latest.log")); err == nil {
-		if got := collectReports(g, true); len(got) != 1 || !got[0].failed || got[0].text != "" {
+		if got := collectReports(g); len(got) != 1 || !got[0].failed || got[0].text != "" {
 			t.Errorf("read a file linked elsewhere: %+v", got)
 		}
 		if err := os.Remove(filepath.Join(root, "logs", "latest.log")); err != nil {
@@ -163,17 +163,26 @@ func TestCollectReportsIsSafe(t *testing.T) {
 	// The game before this one wrote it just before this one started.
 	putGameFile(t, root, "logs/latest.log", "previous game")
 	g.facts.before = recentFiles(root, root, now)
-	if got := collectReports(g, true); len(got) != 0 {
+	if got := collectReports(g); len(got) != 0 {
 		t.Errorf("took the previous game's log: %+v", got)
 	}
-	// Another game uses the directory: only what has our process ID is ours.
-	putGameFile(t, root, "logs/latest.log", "whose log?")
-	putGameFile(t, root, "hs_err_pid7.log", "ours")
-	if got := collectReports(g, false); len(got) != 1 || got[0].text != "ours" {
-		t.Errorf("shared directory: %+v", got)
-	}
-	if err := os.Remove(filepath.Join(root, "hs_err_pid7.log")); err != nil {
+	g.facts.before = nil
+	// Another instance's log, inside the same root.
+	putGameFile(t, root, "versions/other/logs/latest.log", "another instance")
+	if err := os.RemoveAll(filepath.Join(root, "logs")); err != nil {
 		t.Fatal(err)
+	}
+	uninstallLink(t, filepath.Join(root, "versions", "other", "logs"), filepath.Join(root, "logs"))
+	if got := collectReports(g); len(got) != 0 {
+		t.Errorf("followed a link to another instance's log: %+v", got)
+	}
+	if err := os.Remove(filepath.Join(root, "logs")); err != nil {
+		t.Fatal(err)
+	}
+	uninstallLink(t, filepath.Join(root, "versions", "other"), filepath.Join(root, "versions", "alias"))
+	linked := &gameSession{started: g.started, ended: g.ended, facts: gameFacts{root: root, dir: filepath.Join(root, "versions", "alias")}}
+	if got := collectReports(linked); slices.ContainsFunc(got, func(f reportFile) bool { return f.text != "" }) {
+		t.Errorf("took the log of an instance that is a link: %+v", got)
 	}
 
 	putGameFile(t, root, "logs/latest.log", strings.Repeat("0123456789abcde\n", 1<<19)) // 8 MiB
@@ -186,7 +195,7 @@ func TestCollectReportsIsSafe(t *testing.T) {
 		}
 	}
 	putGameFile(t, root, "crash-reports/notes.txt", "mine")
-	got := collectReports(g, true)
+	got := collectReports(g)
 	if len(got) != crashReportsMax+1 || got[0].text != "8" {
 		t.Fatalf("%d files, first %q", len(got), got[0].name)
 	}
@@ -280,6 +289,7 @@ func TestSessionsShareADirectory(t *testing.T) {
 		g.Publish(event.Event{Kind: k, TaskID: id, Time: at})
 	}
 	begin := func(id, dir string) *gameSession {
+		defer g.start(dir)()
 		publish(event.GameStarted, id)
 		g.describe(id, gameFacts{root: dir, dir: dir})
 		return g.find(id)
@@ -298,9 +308,51 @@ func TestSessionsShareADirectory(t *testing.T) {
 	publish(event.GameExited, "c")
 	d := begin("d", "one")
 	publish(event.GameExited, "d")
-	e := begin("e", "one") // starts before d's files were read
+	// The next game is about to start while d's files are being read.
+	g.start("one")()
+	e := begin("e", "one")
 	if g.claim(d) || !g.claim(e) {
 		t.Error("only the game whose files can be overwritten is unclear")
+	}
+}
+
+// Files that may be another game's are dropped after they were read.
+func TestCollectDropsUnclearFiles(t *testing.T) {
+	root := t.TempDir()
+	now := time.Now()
+	s := &service{sessions: &gameSessions{next: event.Discard}}
+	for _, shared := range []bool{false, true} {
+		putGameFile(t, root, "logs/latest.log", "whose log?")
+		putGameFile(t, root, "hs_err_pid7.log", "ours")
+		g := &gameSession{
+			started: now.Add(-time.Minute), ended: now.Add(time.Minute), shared: shared,
+			facts: gameFacts{pid: 7, root: root, dir: root},
+		}
+		s.collect(g)
+		if want := map[bool]int{false: 2, true: 1}[shared]; len(g.files) != want || g.files[0].text != "ours" {
+			t.Errorf("shared %v: %+v", shared, g.files)
+		}
+	}
+}
+
+// The runner splits very long lines, even inside a secret.
+func TestPiecesOfLongLinesAreLeftOut(t *testing.T) {
+	g := &gameSessions{next: event.Discard}
+	g.Publish(event.Event{Kind: event.GameStarted, TaskID: "a", Time: time.Now()})
+	log := func(text string) {
+		g.Publish(event.Event{Kind: event.GameLog, TaskID: "a", Log: &event.LogLine{Text: text}})
+	}
+	log("before")
+	log(strings.Repeat("x", 64<<10) + `{\"refresh_token`)
+	log("from the other stream")
+	log(`\":\"opaqueValue\"}`)
+	for range longLineAfter {
+		log("more")
+	}
+	log("after")
+	text := g.find("a").log.String()
+	if strings.Contains(text, "opaqueValue") || strings.Contains(text, "xxx") || !strings.Contains(text, "before\n") || !strings.Contains(text, "after\n") || !strings.Contains(text, "省略") {
+		t.Errorf("log = %.300q", text)
 	}
 }
 

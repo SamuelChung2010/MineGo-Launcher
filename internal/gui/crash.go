@@ -2,6 +2,7 @@ package gui
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -124,7 +125,7 @@ func (m *Model) exportCrash() {
 		case err != nil:
 			result = "无法打开保存窗口：" + err.Error()
 		case path != "":
-			result = "报告已保存到 " + path
+			result = "报告已保存：" + filepath.Base(path)
 			if err := m.api.ExportCrashReport(ctx, id, path); err != nil {
 				result = "导出失败：" + err.Error()
 			}

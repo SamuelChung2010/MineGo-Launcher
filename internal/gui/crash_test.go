@@ -64,7 +64,7 @@ func TestCrashHelp(t *testing.T) {
 		t.Errorf("cancelling exported %q, said %q", fc.Exported(), m.crash.result.Peek())
 	}
 	chosen = "/tmp/report.zip"
-	export("the export", func() bool { return tt.HasText("报告已保存到 /tmp/report.zip") })
+	export("the export", func() bool { return tt.HasText("报告已保存：report.zip") })
 	fc.SetExportErr(errors.New("disk full"))
 	export("the failure", func() bool { return tt.HasText("导出失败：disk full") })
 

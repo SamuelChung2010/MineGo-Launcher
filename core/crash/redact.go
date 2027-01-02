@@ -28,13 +28,15 @@ var (
 	reUserDirEnd = regexp.MustCompile(`(?i)(` + userDirs + `)((?:[^/\\:*?"<>|\s;,')\]%&]|` + percentOther + `)+)`)
 	// Environment and system properties in a JVM's hs_err file.
 	rePersonalValue = regexp.MustCompile(`(?im)\b((?:USER|USERNAME|LOGNAME|USERDOMAIN|USERDOMAIN_ROAMINGPROFILE|COMPUTERNAME|HOSTNAME|LOGONSERVER|user\.name)\s*=\s*)[^\r\n]*`)
-	// On a command line the value ends at a space.
-	reUserProperty = regexp.MustCompile(`(?i)(-Duser\.name=)(?:"[^"]*"|\S*)`)
-	// Credentials in JSON, also inside another string (\"refresh_token\":\"…),
-	// which the launcher's own redaction does not know.
-	reCredential = regexp.MustCompile(`(?i)([\w-]*(?:token|password|secret|authorization)\\*["']?\s*[:=]\s*\\*["']?(?:Bearer\s+)?)(?:[^\s"'\\,;&}<\]]|\\+[/u])+`)
-	// Microsoft's refresh tokens and JSON web tokens, wherever they are.
-	reTokenShape = regexp.MustCompile(`\bM\.[CR]\d+_[^\s"'\\,;&}<\]]+|\beyJ[\w-]{8,}\.[\w-]+(?:\.[\w-]*)?`)
+	// On a command line, up to the next argument: the name can have spaces.
+	reUserProperty = regexp.MustCompile(`(?im)(-Duser\.name=).*?( -|\r?$)`)
+	// Credentials in headers, settings and JSON, also JSON inside another
+	// string. Their values take too many forms to tell where one ends, so the
+	// rest of the line goes, or the next line when the value is there.
+	reCredential = regexp.MustCompile(`(?i)([\w-]*(?:token|passw(?:or)?d|secret|authorization|ticket|credentials?|cookie|api[-_]?key)\\*["']?\s*[:=]\s*)[^\r\n]+`)
+	// Microsoft's refresh tokens, Xbox tokens, bearer tokens and JSON web
+	// tokens, wherever they are.
+	reTokenShape = regexp.MustCompile(`\bM\.[CR]\d+_[^\s"'\\,;&}<\]]+|\bXBL3\.0\s+x=[^\s"'\\]+|\b[Bb]earer\s+[\w.~+/=-]{8,}|\beyJ[\w-]{8,}\.[\w-]+(?:\.[\w-]*)?`)
 	// Account IDs on the game's command line.
 	reAccountArg = regexp.MustCompile(`(?i)(--(?:xuid|clientId|uuid)[\s=]+)\S+`)
 )
@@ -57,7 +59,7 @@ func (r Redactor) Redact(text string) string {
 	}
 	text = reCredential.ReplaceAllString(text, "${1}"+hidden)
 	text = reTokenShape.ReplaceAllString(text, hidden)
-	text = reUserProperty.ReplaceAllString(text, "${1}"+hidden)
+	text = reUserProperty.ReplaceAllString(text, "${1}"+hidden+"${2}")
 	text = reAccountArg.ReplaceAllString(text, "${1}"+hidden)
 	text = rePersonalValue.ReplaceAllString(text, "${1}"+hidden)
 	dirs := make([]string, 0, len(r.Dirs))

@@ -80,7 +80,8 @@ var (
 
 	reSplitPackage = regexp.MustCompile(`ResolutionException: Modules (\S+) and (\S+) export package`)
 
-	reNumber = regexp.MustCompile(`\d+`)
+	// "version 21 or later", "[21,)"
+	reAtLeast = regexp.MustCompile(`^(?:version (\d+) or later|\[(\d+),\s*\))$`)
 )
 
 // Analyze finds the known causes that the texts, the game's log and crash
@@ -169,8 +170,9 @@ func analyzeLine(line string, fatal bool, add func(Kind, string)) {
 func needs(add func(Kind, string), mod, id, name, want string) {
 	switch strings.ToLower(id) {
 	case "java":
-		if v := reNumber.FindString(want); v != "" {
-			name = "Java " + v
+		name = "Java（" + want + "）"
+		if m := reAtLeast.FindStringSubmatch(want); m != nil {
+			name = "Java " + cmp.Or(m[1], m[2]) + " 或更新版本"
 		}
 		add(JavaVersion, mod+" 需要 "+name)
 	case "minecraft", "forge", "neoforge", "fabricloader", "fabric-loader", "quilt_loader":

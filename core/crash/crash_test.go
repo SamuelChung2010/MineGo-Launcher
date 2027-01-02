@@ -21,7 +21,9 @@ func TestAnalyze(t *testing.T) {
 		{"fabric wrong game", fabricError + "\t - Mod 'Extra' (extra) 1.2 requires version 1.20.1 of 'Minecraft' (minecraft), but only the wrong version is present: 1.21!",
 			[]Cause{{ModConflict, []string{"Extra 需要 Minecraft（version 1.20.1）"}}}},
 		{"fabric java", fabricError + "\t - Mod 'Extra' (extra) 1.2 requires version 21 or later of 'OpenJDK 64-Bit Server VM' (java), but only the wrong version is present: 17!",
-			[]Cause{{JavaVersion, []string{"Extra 需要 Java 21"}}}},
+			[]Cause{{JavaVersion, []string{"Extra 需要 Java 21 或更新版本"}}}},
+		{"fabric java range", fabricError + "\t - Mod 'Extra' (extra) 1.2 requires any version before 21 of 'OpenJDK' (java), but only the wrong version is present: 25!",
+			[]Cause{{JavaVersion, []string{"Extra 需要 Java（any version before 21）"}}}},
 		{"fabric breaks", fabricError + "\t - Mod 'A' (a) 1.0 is incompatible with any version of mod 'B' (b), yet a conflicting version is present: 2.0!",
 			[]Cause{{ModConflict, []string{"A 与 B 不兼容"}}}},
 		{"fabric warning", "[main/WARN]: Warnings were found!\n - Mod 'A' (a) 1.0 recommends any version of b, which is missing!\n - Mod 'A' (a) 1.0 conflicts with any version of c, which is present with the following version: 1!", nil},
@@ -80,7 +82,7 @@ func TestRedact(t *testing.T) {
 		},
 		Names: []string{"San Zhang", "sanzhang", "张三", "SanZhangs-Mac.local", "ab", ""},
 	}
-	private := []string{"san zhang", "sanzhang", "张三", "wangwu", "li si", "opaquetoken", "secretrefresh", "sampleopaque", "99887766", "san%20zhang", "san+zhang", "%e5%bc%a0"}
+	private := []string{"san zhang", "sanzhang", "张三", "wangwu", "li si", "opaquetoken", "secretrefresh", "sampleopaque", "99887766", "san%20zhang", "san+zhang", "%e5%bc%a0", "zhang"}
 	for _, text := range []string{
 		`C:\Users\San Zhang\games\.mine\mods\a.jar`,
 		`c:\users\san zhang\Desktop`,
@@ -98,6 +100,9 @@ func TestRedact(t *testing.T) {
 		`{\"refresh_token\":\"sampleOpaque0123456789\"}`, `{\\\"accessToken\\\" : \\\"sampleOpaque0123456789\\\"}`,
 		`client_secret=sampleOpaque0123456789&x=1`, `Authorization: Bearer sampleOpaque0123456789`,
 		`got M.C511_BAY.0.U.-sampleOpaque*012 from login`, `got eyJhbGciOiJIUzI1NiJ9.sampleOpaque0123.sig`,
+		`Authorization: Basic sampleOpaque0123`, `{"identityToken":"XBL3.0 x=42;sampleOpaque-private"}`, `{"RpsTicket":"d=sampleOpaque"}`,
+		"\"refresh_token\" :\n  \"sampleOpaque\"", `sent "XBL3.0 x=42;sampleOpaque" and Bearer sampleOpaque0123`,
+		`-Duser.name=wangwu zhang -Xmx2G`, `-Duser.name=\"wangwu zhang\" -Xmx2G`, "-Duser.name=wangwu zhang\r\nnext",
 		`path=%2FUsers%2FSan%20Zhang%2FDocuments`, `u=C%3A%5CUsers%5CSan+Zhang%5Cx`, `%2Fhome%2Fwangwu`, `a=%2Fhome%2Fwangwu%2Fb&c=1`,
 		`file:///D:/profiles/%E5%BC%A0%E4%B8%89/x`, `D%3A%5Cprofiles%5C%E5%BC%A0%E4%B8%89`,
 		`-Duser.name=wangwu -Xmx2G`,

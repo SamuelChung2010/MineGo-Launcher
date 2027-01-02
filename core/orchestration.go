@@ -127,6 +127,9 @@ func (s *service) Launch(id string) task.ID {
 		if err != nil {
 			return fmt.Errorf("core: build command for %q: %w", id, err)
 		}
+		// Only for a crash report, which can do without.
+		gameVersion, loader, _ := content.Game(cfg.GameRoot, in.VersionID)
+		defer s.sessions.start(dir)()
 		// Start publishes game.started before returning. The runner owns the
 		// process, drains both pipes and publishes game.exited after this task ends.
 		before := recentFiles(cfg.GameRoot, dir, time.Now())
@@ -134,8 +137,6 @@ func (s *service) Launch(id string) task.ID {
 		if err != nil {
 			return fmt.Errorf("core: start instance %q: %w", id, err)
 		}
-		// Only for a crash report, which can do without.
-		gameVersion, loader, _ := content.Game(cfg.GameRoot, in.VersionID)
 		s.sessions.describe(session, gameFacts{
 			pid: proc.PID(), root: cfg.GameRoot, dir: dir, version: in.VersionID,
 			gameVersion: gameVersion, loader: string(loader), before: before,

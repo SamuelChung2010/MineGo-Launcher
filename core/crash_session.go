@@ -34,6 +34,11 @@ const (
 	reportFileHead  = 256 << 10
 	reportFileTail  = 2 << 20
 	crashReportsMax = 5
+	// The runner splits lines of 64 KiB, near the middle at the earliest. A
+	// secret cut in two is not recognized, so the pieces are left out. The
+	// last one can be short and come after lines of the other stream.
+	longLine      = 16 << 10
+	longLineAfter = 16
 	// Clocks and file systems round times differently.
 	fileTimeSlack = 2 * time.Second
 	// A JVM can still be writing its report when its exit is seen.
@@ -43,14 +48,16 @@ const (
 // gameSessions passes the events of games on to next and remembers the latest
 // sessions. The bus drops log lines under load, so the log is kept here.
 type gameSessions struct {
-	next event.Publisher
-	mu   sync.Mutex
-	list []*gameSession // oldest first
+	next     event.Publisher
+	starting sync.Mutex // held while Launch starts a game and describes it
+	mu       sync.Mutex
+	list     []*gameSession // oldest first
 }
 
 type gameSession struct {
 	id, name       string
 	log            crash.Log
+	skip           int // log lines still to leave out
 	started, ended time.Time
 	exit           string // game.exited's Message
 	exitErr        *event.ErrorInfo
@@ -116,7 +123,17 @@ func (g *gameSessions) record(e event.Event) {
 	}
 	switch {
 	case e.Kind == event.GameLog && e.Log != nil:
-		s.log.Add(e.Log.Text)
+		switch {
+		case len(e.Log.Text) >= longLine:
+			if s.skip == 0 {
+				s.log.Add("…… 这里有过长的一行，已省略 ……")
+			}
+			s.skip = longLineAfter
+		case s.skip > 0:
+			s.skip--
+		default:
+			s.log.Add(e.Log.Text)
+		}
 	case e.Kind == event.GameExited:
 		s.ended, s.exit, s.exitErr = e.Time, e.Message, e.Err
 	}
@@ -131,6 +148,21 @@ func (g *gameSessions) find(id string) *gameSession {
 	return nil
 }
 
+// start announces a game in dir, before its process can write there: what an
+// earlier session left and nobody has read yet is unclear from now on. Call
+// done after describe.
+func (g *gameSessions) start(dir string) (done func()) {
+	g.starting.Lock()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, o := range g.list {
+		if o.facts.dir == dir && !o.collected {
+			o.shared = true
+		}
+	}
+	return g.starting.Unlock
+}
+
 func (g *gameSessions) describe(id string, f gameFacts) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -139,14 +171,8 @@ func (g *gameSessions) describe(id string, f gameFacts) {
 		return
 	}
 	for _, o := range g.list {
-		if o == s || o.facts.dir != f.dir {
-			continue
-		}
-		if o.ended.IsZero() || o.ended.After(s.started) {
+		if o != s && o.facts.dir == f.dir && (o.ended.IsZero() || o.ended.After(s.started)) {
 			s.shared = true
-		}
-		if !o.collected {
-			o.shared = true
 		}
 	}
 	s.facts = f
@@ -179,8 +205,8 @@ func (g *gameSessions) ended(ctx context.Context, id string) (*gameSession, erro
 	return s, nil
 }
 
-// claim marks the session's files as read and reports whether they can only
-// be its own.
+// claim ends the reading of the session's files and reports whether they can
+// only be its own.
 func (g *gameSessions) claim(s *gameSession) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -215,7 +241,10 @@ func (s *service) CrashReport(ctx context.Context, sessionID string) (crash.Repo
 // anything else looks at it: a cause that quotes half a secret would hide it.
 func (s *service) collect(g *gameSession) {
 	g.collect.Do(func() {
-		files := collectReports(g, s.sessions.claim(g))
+		files := collectReports(g)
+		if !s.sessions.claim(g) {
+			files = slices.DeleteFunc(files, func(f reportFile) bool { return f.name != jvmReport })
+		}
 		if output := g.log.String(); output != "" {
 			files = append([]reportFile{{name: "game-output.log", text: output}}, files...)
 		}
@@ -320,7 +349,7 @@ type fileState struct {
 // recentFiles are the files in dir whose times could pass for those of a
 // session that starts now.
 func recentFiles(gameRoot, gameDir string, now time.Time) map[string]fileState {
-	dir, err := openGameDir(gameRoot, gameDir)
+	dir, err := openSessionDir(gameRoot, gameDir)
 	if err != nil {
 		return nil
 	}
@@ -336,11 +365,14 @@ func recentFiles(gameRoot, gameDir string, now time.Time) map[string]fileState {
 
 const latestLog = "logs/latest.log"
 
-// collectReports reads what the session wrote: the JVM's own report, which
-// has the process ID in its name, and with own also its crash reports and
-// log. Older files and links are not its output.
-func collectReports(g *gameSession, own bool) []reportFile {
-	dir, err := openGameDir(g.facts.root, g.facts.dir)
+// jvmReport has the process ID in its name in the game directory, so it is
+// certainly the session's.
+const jvmReport = "hs_err.log"
+
+// collectReports reads what the session wrote: the JVM's own report, the
+// game's crash reports and its log. Older files and links are not its output.
+func collectReports(g *gameSession) []reportFile {
+	dir, err := openSessionDir(g.facts.root, g.facts.dir)
 	if err != nil {
 		return []reportFile{{name: latestLog, failed: true}}
 	}
@@ -357,21 +389,44 @@ func collectReports(g *gameSession, own bool) []reportFile {
 			out = append(out, reportFile{name: as, text: text, failed: err != nil})
 		}
 	}
-	read(fmt.Sprintf("hs_err_pid%d.log", g.facts.pid), "hs_err.log")
-	if own {
+	read(fmt.Sprintf("hs_err_pid%d.log", g.facts.pid), jvmReport)
+	if !hasLink(g.facts.root, g.facts.dir) {
 		for i, name := range crashReports(dir, inTime) {
 			read(name, fmt.Sprintf("crash-reports/crash-%d.txt", i+1))
 		}
-		read(latestLog, latestLog)
+		if isDir(dir, "logs") {
+			read(latestLog, latestLog)
+		}
 	}
 	return out
+}
+
+// isDir reports whether name in dir is a directory and no link to one: a link
+// can lead to the files of another instance.
+func isDir(dir *os.Root, name string) bool {
+	info, err := dir.Lstat(name)
+	return err == nil && info.IsDir()
+}
+
+// hasLink reports whether gameDir is reached from gameRoot through a link.
+func hasLink(gameRoot, gameDir string) bool {
+	rel, err := filepath.Rel(gameRoot, gameDir)
+	if err != nil {
+		return true
+	}
+	for ; rel != "." && rel != ".."; rel = filepath.Dir(rel) {
+		if info, err := os.Lstat(filepath.Join(gameRoot, rel)); err != nil || !info.IsDir() {
+			return true
+		}
+	}
+	return false
 }
 
 // crashReports lists the newest crash reports that want accepts. It holds no
 // more of them than it returns, however many there are.
 func crashReports(dir *os.Root, want func(fs.FileInfo) bool) []string {
 	const name = "crash-reports"
-	if info, err := dir.Lstat(name); err != nil || !info.IsDir() {
+	if !isDir(dir, name) {
 		return nil // most often there are none
 	}
 	d, err := dir.Open(name)
@@ -490,9 +545,9 @@ func (s *service) reportInfo(g *gameSession) string {
 	return b.String()
 }
 
-// openGameDir opens gameDir, which is gameRoot or below it, without following
+// openSessionDir opens gameDir, which is gameRoot or below it, without following
 // a link out of gameRoot.
-func openGameDir(gameRoot, gameDir string) (*os.Root, error) {
+func openSessionDir(gameRoot, gameDir string) (*os.Root, error) {
 	rel, err := filepath.Rel(gameRoot, gameDir)
 	if err != nil {
 		return nil, err
