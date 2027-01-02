@@ -150,7 +150,7 @@ func (m *Model) crashHelp() {
 				}
 				return "导出崩溃报告"
 			}).Label("导出崩溃报告").Style(s.NoShrink(true)).Disabled(m.crash.saving.Get).OnClick(m.exportCrash)
-			ui.Text("只保存到你选的位置，不会上传。登录凭据和个人路径会去掉，日志里仍可能有玩家名和聊天内容。").Style(captionStyle, s.Grow(1), s.Basis(0))
+			ui.Text("只保存到你选的位置，不会上传。登录凭据和个人路径会去掉，日志里仍可能有玩家名、服务器地址和聊天内容，发给别人前请看一眼。").Style(captionStyle, s.Grow(1), s.Basis(0))
 		})
 		ui.Show(func() bool { return m.crash.result.Get() != "" }, func() {
 			ui.Text(m.crash.result).Style(captionStyle)

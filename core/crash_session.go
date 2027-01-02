@@ -52,6 +52,10 @@ type gameSessions struct {
 	starting sync.Mutex // held while Launch starts a game and describes it
 	mu       sync.Mutex
 	list     []*gameSession // oldest first
+	// inUse: a game was running in the directory of the one being started.
+	// lost: a running game was forgotten, so nobody knows who uses which
+	// directory any more.
+	inUse, lost bool
 }
 
 type gameSession struct {
@@ -86,7 +90,7 @@ type gameFacts struct {
 	java                java.Runtime
 	memoryMB            int
 	token               string
-	before              map[string]fileState // recentFiles before the start
+	before              map[string]fs.FileInfo // recentFiles before the start
 }
 
 // Publish implements event.Publisher.
@@ -104,6 +108,7 @@ func (g *gameSessions) record(e event.Event) {
 			i := max(0, slices.IndexFunc(g.list, func(s *gameSession) bool { return !s.ended.IsZero() }))
 			old := g.list[i]
 			old.forgotten = true
+			g.lost = g.lost || old.ended.IsZero()
 			select {
 			case <-old.described:
 			default:
@@ -155,8 +160,13 @@ func (g *gameSessions) start(dir string) (done func()) {
 	g.starting.Lock()
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.inUse = false
 	for _, o := range g.list {
-		if o.facts.dir == dir && !o.collected {
+		if o.facts.dir != dir {
+			continue
+		}
+		g.inUse = g.inUse || o.ended.IsZero()
+		if !o.collected {
 			o.shared = true
 		}
 	}
@@ -170,11 +180,7 @@ func (g *gameSessions) describe(id string, f gameFacts) {
 	if s == nil {
 		return
 	}
-	for _, o := range g.list {
-		if o != s && o.facts.dir == f.dir && (o.ended.IsZero() || o.ended.After(s.started)) {
-			s.shared = true
-		}
-	}
+	s.shared = s.shared || g.inUse || g.lost
 	s.facts = f
 	close(s.described)
 }
@@ -341,23 +347,20 @@ type reportFile struct {
 	failed     bool // it is there but could not be read
 }
 
-type fileState struct {
-	size int64
-	at   time.Time
-}
-
-// recentFiles are the files in dir whose times could pass for those of a
-// session that starts now.
-func recentFiles(gameRoot, gameDir string, now time.Time) map[string]fileState {
+// recentFiles are the files in dir that are there before a session starts now
+// and could pass for its own. A game begins a new log and never reuses a
+// crash report, so what is still the same file is an earlier game's, or that
+// of one which another launcher started and which still runs.
+func recentFiles(gameRoot, gameDir string, now time.Time) map[string]fs.FileInfo {
 	dir, err := openGameDir(gameRoot, gameDir)
 	if err != nil {
 		return nil
 	}
 	defer dir.Close()
-	out := make(map[string]fileState)
+	out := make(map[string]fs.FileInfo)
 	for _, f := range append(crashReports(dir, func(info fs.FileInfo) bool { return !info.ModTime().Before(now.Add(-fileTimeSlack)) }), latestLog) {
 		if info, err := dir.Lstat(f); err == nil {
-			out[f] = fileState{info.Size(), info.ModTime()}
+			out[f] = info
 		}
 	}
 	return out
@@ -383,7 +386,7 @@ func collectReports(g *gameSession) []reportFile {
 	read := func(name, as string) {
 		text, err := readReport(dir, name, func(info fs.FileInfo) bool {
 			was, ok := g.facts.before[name]
-			return inTime(info) && !(ok && was == fileState{info.Size(), info.ModTime()})
+			return inTime(info) && !(ok && os.SameFile(was, info))
 		})
 		if text != "" || err != nil {
 			out = append(out, reportFile{name: as, text: text, failed: err != nil})

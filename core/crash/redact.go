@@ -33,12 +33,13 @@ var (
 	// Credentials in headers, settings and JSON, also JSON inside another
 	// string. Their values take too many forms to tell where one ends, so the
 	// rest of the line goes, or the next line when the value is there.
-	reCredential = regexp.MustCompile(`(?i)([\w-]*(?:token|passw(?:or)?d|secret|authorization|ticket|credentials?|cookie|api[-_]?key)\\*["']?\s*[:=]\s*)[^\r\n]+`)
+	reCredential = regexp.MustCompile(`(?i)([\w-]*(?:token|passw(?:or)?d|secret|authorization|ticket|credentials?|cookie|api[-_ ]?key)\\*["']?\s*[:=]\s*)[^\r\n]+`)
 	// Microsoft's refresh tokens, Xbox tokens, bearer tokens and JSON web
 	// tokens, wherever they are.
 	reTokenShape = regexp.MustCompile(`\bM\.[CR]\d+_[^\s"'\\,;&}<\]]+|\bXBL3\.0\s+x=[^\s"'\\]+|\b[Bb]earer\s+[\w.~+/=-]{8,}|\beyJ[\w-]{8,}\.[\w-]+(?:\.[\w-]*)?`)
-	// Account IDs on the game's command line.
-	reAccountArg = regexp.MustCompile(`(?i)(--(?:xuid|clientId|uuid)[\s=]+)\S+`)
+	// Account IDs on the game's command line, or in Forge's list of it:
+	// [--uuid, 1234, --xuid, 5678].
+	reAccountArg = regexp.MustCompile(`(?i)(--(?:xuid|clientId|uuid)[\s=,]+)[^\s,\]]+`)
 )
 
 // Redactor removes personal data from text that leaves the launcher.

@@ -55,7 +55,7 @@ func TestIntegrationCrashReport(t *testing.T) {
 	in := instance.Instance{ID: "crash", Name: "Crash", VersionID: e.w.release.ID, Isolated: true}
 	dir := filepath.Join(e.root, "versions", in.VersionID)
 	crashDir := t.TempDir()
-	personal := home + "/x private-person C:\\Users\\private-person\\y --accessToken leakedToken123 \"refresh_token\":\"leakedToken123\" {\\\"refresh_token\\\":\\\"leakedToken123\\\"}"
+	personal := home + "/x private-person [--uuid, privateUUID, --xuid, privateXUID] C:\\Users\\private-person\\y --accessToken leakedToken123 \"refresh_token\":\"leakedToken123\" {\\\"refresh_token\\\":\\\"leakedToken123\\\"}"
 	putGameFile(t, crashDir, "output.txt", "java.lang.OutOfMemoryError: Java heap space "+personal+"\n")
 	putGameFile(t, crashDir, "logs/latest.log", "Mod ID: 'lib', Requested by: '"+"private-person"+"', Expected range: '1', Actual version: '[MISSING]'\n")
 	putGameFile(t, crashDir, "crash-reports/crash-private-person-client.txt", "new report "+personal)
@@ -97,7 +97,7 @@ func TestIntegrationCrashReport(t *testing.T) {
 	var names []string
 	for name, text := range files {
 		names = append(names, name)
-		for _, private := range []string{"private-person", "leakedToken123", e.root} {
+		for _, private := range []string{"private-person", "leakedToken123", "privateUUID", "privateXUID", e.root} {
 			if strings.Contains(name+text, private) {
 				t.Errorf("%s has %q: %q", name, private, text)
 			}
@@ -165,6 +165,18 @@ func TestCollectReportsIsSafe(t *testing.T) {
 	g.facts.before = recentFiles(root, root, now)
 	if got := collectReports(g); len(got) != 0 {
 		t.Errorf("took the previous game's log: %+v", got)
+	}
+	putGameFile(t, root, "logs/latest.log", "previous game, still writing")
+	if got := collectReports(g); len(got) != 0 {
+		t.Errorf("took the log of a game that still runs: %+v", got)
+	}
+	// This game began its own, as games do.
+	if err := os.Rename(filepath.Join(root, "logs", "latest.log"), filepath.Join(root, "logs", "old.log")); err != nil {
+		t.Fatal(err)
+	}
+	putGameFile(t, root, "logs/latest.log", "own")
+	if got := collectReports(g); len(got) != 1 || got[0].text != "own" {
+		t.Errorf("missed the game's own log: %+v", got)
 	}
 	g.facts.before = nil
 	// Another instance's log, inside the same root.
@@ -313,6 +325,22 @@ func TestSessionsShareADirectory(t *testing.T) {
 	e := begin("e", "one")
 	if g.claim(d) || !g.claim(e) {
 		t.Error("only the game whose files can be overwritten is unclear")
+	}
+	// e ends after f is announced, before f's process starts.
+	done := g.start("one")
+	publish(event.GameExited, "e")
+	publish(event.GameStarted, "f")
+	g.describe("f", gameFacts{root: "one", dir: "one"})
+	done()
+	if g.claim(g.find("f")) {
+		t.Error("a game that ended during the start is not seen")
+	}
+	// More running games than are remembered.
+	for i := range sessionsKept + 1 {
+		begin(fmt.Sprint(i), fmt.Sprint(i))
+	}
+	if g.claim(begin("last", "0")) {
+		t.Error("a forgotten running game is not seen")
 	}
 }
 
