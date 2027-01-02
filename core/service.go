@@ -103,6 +103,11 @@ type service struct {
 	client   *http.Client
 	clock    event.Clock
 
+	// purge is purgeVersion; cleanup tracks the startup purge in the
+	// background. Tests replace the one and wait for the other.
+	purge   func(versions *os.Root, trash string) error
+	cleanup sync.WaitGroup
+
 	mu sync.RWMutex
 	// versions fetches Mojang's version manifest with client and caches it
 	// under Paths.Cache (meta/), so a restart or GameRoot change within the
@@ -225,6 +230,8 @@ func newService(deps Deps) (*service, error) {
 		launcherVersion:    version,
 		cacheDir:           deps.Paths.Cache,
 		client:             client,
+		mirror:             mirror,
+		purge:              purgeVersion,
 		clock:              clock,
 		versions:           versions,
 		gameRoot:           cfg.GameRoot,
@@ -232,7 +239,7 @@ func newService(deps Deps) (*service, error) {
 	}
 	svc.installer = versionInstaller{install.New(dynamicVersionRepo{s: svc}, downloads, client, netx.BMCLAPI), &svc.activity}
 	if pendingErr == nil {
-		cleanupVersionTrash(cfg.GameRoot)
+		svc.cleanupVersionTrash(cfg.GameRoot)
 	}
 	return svc, nil
 }
