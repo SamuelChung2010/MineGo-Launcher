@@ -349,7 +349,7 @@ type fileState struct {
 // recentFiles are the files in dir whose times could pass for those of a
 // session that starts now.
 func recentFiles(gameRoot, gameDir string, now time.Time) map[string]fileState {
-	dir, err := openSessionDir(gameRoot, gameDir)
+	dir, err := openGameDir(gameRoot, gameDir)
 	if err != nil {
 		return nil
 	}
@@ -372,7 +372,7 @@ const jvmReport = "hs_err.log"
 // collectReports reads what the session wrote: the JVM's own report, the
 // game's crash reports and its log. Older files and links are not its output.
 func collectReports(g *gameSession) []reportFile {
-	dir, err := openSessionDir(g.facts.root, g.facts.dir)
+	dir, err := openGameDir(g.facts.root, g.facts.dir)
 	if err != nil {
 		return []reportFile{{name: latestLog, failed: true}}
 	}
@@ -543,19 +543,4 @@ func (s *service) reportInfo(g *gameSession) string {
 	}
 	b.WriteString("\n登录凭据和个人路径已去掉。日志里仍可能有玩家名、服务器地址和聊天内容，分享前请看一眼。\n")
 	return b.String()
-}
-
-// openSessionDir opens gameDir, which is gameRoot or below it, without following
-// a link out of gameRoot.
-func openSessionDir(gameRoot, gameDir string) (*os.Root, error) {
-	rel, err := filepath.Rel(gameRoot, gameDir)
-	if err != nil {
-		return nil, err
-	}
-	root, err := os.OpenRoot(gameRoot)
-	if err != nil || rel == "." {
-		return root, err
-	}
-	defer root.Close()
-	return root.OpenRoot(rel)
 }

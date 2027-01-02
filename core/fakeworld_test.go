@@ -140,8 +140,9 @@ func newFakeWorld(t testing.TB) *fakeWorld {
 
 	objects := make(map[string]any)
 	for name, content := range map[string]string{
-		"minecraft/sounds/e2e.ogg": "fake sound",
-		"icons/icon_16x16.png":     "fake icon",
+		"minecraft/sounds/e2e.ogg":  "fake sound",
+		"icons/icon_16x16.png":      "fake icon",
+		"minecraft/lang/zh_cn.json": "{}",
 	} {
 		sum := sha1Hex([]byte(content))
 		f := w.add(t, "assets/objects/"+sum[:2]+"/"+sum, "https://resources.download.minecraft.net/"+sum[:2]+"/"+sum, []byte(content))
